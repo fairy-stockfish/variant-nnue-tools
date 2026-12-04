@@ -762,6 +762,17 @@ namespace Stockfish::Tools
     }
 
     // Command to generate a game record
+    // Whether a game of the variant can end in a draw. Conservative: only variants
+    // where the board fills up (no repetitions, bounded game length) and that have
+    // no drawn terminal positions are considered to be free of draws.
+    static bool variant_can_draw(const Variant& v) {
+        bool boardFills = v.wallingRule == ARROW || v.wallingRule == PAST || v.wallingRule == EDGE;
+        return !boardFills
+            || v.stalemateValue == VALUE_DRAW
+            || v.materialCounting != NO_MATERIAL_COUNTING
+            || v.countingRule != NO_COUNTING;
+    }
+
     void generate_training_data(istringstream& is)
     {
         // Number of generated game records default = 8 billion phases (Ponanza specification)
@@ -884,6 +895,16 @@ namespace Stockfish::Tools
         }
 
         params.enforce_constraints();
+
+        // In variants that cannot end in a draw, low scores do not indicate a draw
+        // (e.g. amazons), so score-based draw adjudication would only add false draws.
+        if (params.detect_draw_by_consecutive_low_score
+            && !variant_can_draw(*variants.find(Options["UCI_Variant"])->second))
+        {
+            params.detect_draw_by_consecutive_low_score = false;
+            std::cout << "INFO: Draw adjudication by score disabled since "
+                      << std::string(Options["UCI_Variant"]) << " cannot end in a draw\n";
+        }
 
         std::cout << "INFO: Executing generate_training_data command\n";
 

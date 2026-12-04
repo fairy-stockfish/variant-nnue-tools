@@ -54,7 +54,7 @@ Currently the following options are available:
 
 `keep_draws` - between 0 and 1. Limit on fraction of drawn games that will be emitted. Default: 1.
 
-`adjudicate_draws_by_score` - either 0 or 1. If 1 then drawn games will be adjudicated when the score remains 0 for at least 8 plies after ply 80. Default: 1.
+`adjudicate_draws_by_score` - either 0 or 1. If 1 then drawn games will be adjudicated when the score remains 0 for at least 8 plies after ply 80. Default: 1, but disabled automatically in variants that cannot end in a draw (e.g. amazons), where low scores do not indicate a draw.
 
 `adjudicate_draws_by_insufficient_mating_material` - either 0 or 1. If 1 then position with insufficient material will be adjudicated as draws. Default: 1.
 
