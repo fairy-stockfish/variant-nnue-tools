@@ -1,6 +1,6 @@
 ﻿#include "training_data_generator.h"
 
-#include "sfen_writer.h"
+#include "record_writer.h"
 #include "packed_sfen.h"
 #include "opening_book.h"
 
@@ -86,8 +86,6 @@ namespace Stockfish::Tools
 
             std::string output_file_name = "training_data";
 
-            SfenOutputType sfen_format = SfenOutputType::Bin;
-
             std::string seed;
 
             float write_out_draw_game_in_training_data_generation = 1;
@@ -130,7 +128,7 @@ namespace Stockfish::Tools
             const Params& prm
         ) :
             params(prm),
-            sfen_writer(prm.output_file_name, prm.num_threads, prm.save_every, prm.sfen_format)
+            record_writer(prm.output_file_name, make_header(), prm.save_every)
         {
             hash.resize(GENSFEN_HASH_SIZE);
             prngs.reserve(prm.num_threads);
@@ -164,8 +162,23 @@ namespace Stockfish::Tools
         std::mutex stats_mutex;
         TimePoint last_stats_report_time;
 
-        // sfen exporter
-        SfenWriter sfen_writer;
+        // Training data exporter
+        RecordWriter record_writer;
+
+        // A position of a game, before the result of the game is known
+        struct GamePosition
+        {
+            Training::Record record;
+            Color sideToMove;
+        };
+
+        static Training::Header make_header()
+        {
+            const Variant* v = variants.find(Options["UCI_Variant"])->second;
+            return {{"variant", std::string(Options["UCI_Variant"])},
+                    {"startfen", v->startFen},
+                    {"generator", "variant-nnue-tools generate_training_data"}};
+        }
 
         SynchronizedRegionLogger::Region out;
 
@@ -198,7 +211,7 @@ namespace Stockfish::Tools
 
         bool commit_psv(
             Thread& th,
-            PSVector& sfens,
+            std::vector<GamePosition>& sfens,
             int8_t lastTurnIsWin,
             std::atomic<uint64_t>& counter,
             std::atomic<uint64_t>& draw_counter,
@@ -242,7 +255,7 @@ namespace Stockfish::Tools
         });
         Threads.wait_for_workers_finished();
 
-        sfen_writer.flush();
+        record_writer.flush();
 
         if (limit % REPORT_STATS_EVERY != 0)
         {
@@ -291,7 +304,7 @@ namespace Stockfish::Tools
             int resign_counter = 0;
             bool should_resign = prng.rand(10) > 1;
             // Vector for holding the sfens in the current simulated game.
-            PSVector packed_sfens;
+            std::vector<GamePosition> packed_sfens;
             packed_sfens.reserve(params.write_maxply + MAX_PLY);
 
             // Precomputed flags. Used internally by choose_random_move.
@@ -368,21 +381,18 @@ namespace Stockfish::Tools
                     && !(params.filter_checks && pos.gives_check(search_pv[0]))
                     && !(params.filter_promotions && (type_of(search_pv[0]) == PROMOTION || type_of(search_pv[0]) == PIECE_PROMOTION)))
                 {
-                    auto& psv = packed_sfens.emplace_back();
+                    auto& gp = packed_sfens.emplace_back();
 
                     // Here we only write the position data.
                     // Result is added after the whole game is done.
-                    pos.sfen_pack(psv.sfen);
-
-                    // For check counting variants the training target should subtract the check bonus
-                    if (pos.check_counting())
-                    {
-                        search_value -=  6 * 1200 / (5 * pos.checks_remaining( pos.side_to_move()))
-                                       - 6 * 1200 / (5 * pos.checks_remaining(~pos.side_to_move()));
-                    }
-                    psv.score = search_value;
-                    psv.move = search_pv[0];
-                    psv.gamePly = ply;
+                    // The FEN contains the whole state of the game (e.g., remaining checks),
+                    // so the score is the plain search score.
+                    gp.record.fen = pos.fen();
+                    gp.record.score = int16_t(search_value);
+                    gp.record.move = UCI::move(pos, search_pv[0]);
+                    gp.record.ply = uint16_t(ply);
+                    gp.record.flags = Training::FLAG_IN_PV;
+                    gp.sideToMove = pos.side_to_move();
                 }
 
                 // Update the next move according to best search result or random move.
@@ -670,7 +680,7 @@ namespace Stockfish::Tools
     // sfens has already been reached and the process ends.
     bool TrainingDataGenerator::commit_psv(
         Thread& th,
-        PSVector& sfens,
+        std::vector<GamePosition>& sfens,
         int8_t result,
         std::atomic<uint64_t>& counter,
         std::atomic<uint64_t>& draw_counter,
@@ -680,36 +690,34 @@ namespace Stockfish::Tools
         if (float(draw_counter + 1) / (counter + 1) > params.write_out_draw_game_in_training_data_generation && result == 0)
             return false;
 
-        auto side_to_move_from_sfen = [](auto& sfen){
-            return (Color)(sfen.sfen.data[0] & 1);
-        };
-
         // From the final stage (one step before) to the first stage, give information on the outcome of the game for each stage.
-        // The phases stored in sfens are assumed to be continuous (in order).
-        for (auto it = sfens.rbegin(); it != sfens.rend(); ++it)
-        {
-            // The side to move is packed as the lowest bit of the first byte
-            const Color side_to_move = side_to_move_from_sfen(*it);
-            it->game_result = side_to_move == result_color ? result : -result;
-        }
+        for (auto& gp : sfens)
+            gp.record.result = int8_t(gp.sideToMove == result_color ? result : -result);
 
-        // Write sfens in move order to make potential compression easier
-        for (auto& sfen : sfens)
+        // Write the positions in move order, up to the limit
+        std::vector<Training::Record> records;
+        bool done = false;
+        for (auto& gp : sfens)
         {
             // Return true if there is already enough data generated.
             const auto iter = counter.fetch_add(1);
             if (iter >= limit)
-                return true;
+            {
+                done = true;
+                break;
+            }
 
             // because `iter` was done, now we do one more
             draw_counter += result == 0;
             maybe_report(iter + 1, draw_counter);
 
-            // Write out one sfen.
-            sfen_writer.write(th.id(), sfen);
+            records.push_back(std::move(gp.record));
         }
 
-        return false;
+        record_writer.write(records);
+        (void)th;
+
+        return done;
     }
 
     void TrainingDataGenerator::report(uint64_t done, uint64_t draws, uint64_t new_done)
@@ -763,7 +771,7 @@ namespace Stockfish::Tools
 
         // Add a random number to the end of the file name.
         bool random_file_name = false;
-        std::string sfen_format = "bin";
+        std::string sfen_format = "fsf";
 
         string token;
         while (true)
@@ -850,10 +858,9 @@ namespace Stockfish::Tools
 
         if (!sfen_format.empty())
         {
-            if (sfen_format == "bin")
-                params.sfen_format = SfenOutputType::Bin;
-            else
-                cout << "WARNING: Unknown sfen format `" << sfen_format << "`. Using bin\n";
+            // Only the training data format of Fairy-Stockfish (version 2) is written
+            if (sfen_format != "fsf")
+                cout << "WARNING: Unknown data format `" << sfen_format << "`. Using fsf\n";
         }
 
         if (random_file_name)

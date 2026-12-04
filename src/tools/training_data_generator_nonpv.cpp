@@ -1,6 +1,6 @@
 ﻿#include "training_data_generator_nonpv.h"
 
-#include "sfen_writer.h"
+#include "record_writer.h"
 #include "packed_sfen.h"
 #include "opening_book.h"
 
@@ -61,7 +61,6 @@ namespace Stockfish::Tools
 
             std::string output_file_name = "training_data_nonpv";
 
-            SfenOutputType sfen_format = SfenOutputType::Bin;
 
             std::string seed;
 
@@ -92,7 +91,9 @@ namespace Stockfish::Tools
         ) :
             params(prm),
             prng(prm.seed),
-            sfen_writer(prm.output_file_name, prm.num_threads, std::numeric_limits<uint64_t>::max(), prm.sfen_format)
+            record_writer(prm.output_file_name,
+                          {{"variant", std::string(Options["UCI_Variant"])},
+                           {"generator", "variant-nnue-tools generate_training_data_nonpv"}})
         {
             if (!prm.book.empty())
             {
@@ -117,8 +118,8 @@ namespace Stockfish::Tools
         std::mutex stats_mutex;
         TimePoint last_stats_report_time;
 
-        // sfen exporter
-        SfenWriter sfen_writer;
+        // Training data exporter
+        RecordWriter record_writer;
 
         SynchronizedRegionLogger::Region out;
 
@@ -133,11 +134,11 @@ namespace Stockfish::Tools
 
         bool commit_psv(
             Thread& th,
-            PSVector& sfens,
+            std::vector<Training::Record>& sfens,
             std::atomic<uint64_t>& counter,
             uint64_t limit);
 
-        PSVector do_exploration(
+        std::vector<std::string> do_exploration(
             Thread& th,
             int count);
 
@@ -177,7 +178,7 @@ namespace Stockfish::Tools
         });
         Threads.wait_for_workers_finished();
 
-        sfen_writer.flush();
+        record_writer.flush();
 
         if (limit % REPORT_STATS_EVERY != 0)
         {
@@ -187,13 +188,13 @@ namespace Stockfish::Tools
         std::cout << std::endl;
     }
 
-    PSVector TrainingDataGeneratorNonPv::do_exploration(
+    std::vector<std::string> TrainingDataGeneratorNonPv::do_exploration(
         Thread& th,
         int count)
     {
         constexpr int max_depth = 30;
 
-        PSVector psv;
+        std::vector<std::string> psv;
 
         std::vector<StateInfo, AlignedAllocator<StateInfo>> states(
             max_depth + MAX_PLY /* == search_depth_min + α */);
@@ -201,8 +202,7 @@ namespace Stockfish::Tools
         th.set_eval_callback([this, &psv](Position& pos) {
             if ((double)prng.rand<uint64_t>() / std::numeric_limits<uint64_t>::max() < params.exploration_save_rate)
             {
-                psv.emplace_back();
-                pos.sfen_pack(psv.back().sfen);
+                psv.emplace_back(pos.fen());
             }
         });
 
@@ -260,7 +260,7 @@ namespace Stockfish::Tools
 
         StateInfo si;
 
-        PSVector psv;
+        std::vector<Training::Record> psv;
 
         // end flag
         bool quit = false;
@@ -276,9 +276,9 @@ namespace Stockfish::Tools
             auto packed_sfens = do_exploration(th, exploration_batch_size);
             psv.clear();
 
-            for (auto& ps : packed_sfens)
+            for (auto& fen : packed_sfens)
             {
-                pos.set_from_packed_sfen(ps.sfen, &si, &th);
+                pos.set(variants.find(Options["UCI_Variant"])->second, fen, false, &si, &th);
                 pos.state()->rule50 = 0;
 
                 if (params.smart_fen_skipping && pos.checkers())
@@ -304,12 +304,12 @@ namespace Stockfish::Tools
                 }
 
                 auto& new_ps = psv.emplace_back();
-                pos.sfen_pack(new_ps.sfen);
-                new_ps.score = search_value;
-                new_ps.move = search_pv[0];
-                new_ps.gamePly = 1;
-                new_ps.game_result = 0;
-                new_ps.padding = 0;
+                new_ps.fen = pos.fen();
+                new_ps.score = int16_t(search_value);
+                new_ps.move = UCI::move(pos, search_pv[0]);
+                new_ps.ply = 1;
+                new_ps.result = 0;
+                new_ps.flags = Training::FLAG_IN_PV;
             }
 
             quit = commit_psv(th, psv, counter, limit);
@@ -323,26 +323,32 @@ namespace Stockfish::Tools
     // sfens has already been reached and the process ends.
     bool TrainingDataGeneratorNonPv::commit_psv(
         Thread& th,
-        PSVector& sfens,
+        std::vector<Training::Record>& sfens,
         std::atomic<uint64_t>& counter,
         uint64_t limit)
     {
-        // Write sfens in move order to make potential compression easier
+        std::vector<Training::Record> records;
+        bool done = false;
         for (auto& sfen : sfens)
         {
             // Return true if there is already enough data generated.
             const auto iter = counter.fetch_add(1);
             if (iter >= limit)
-                return true;
+            {
+                done = true;
+                break;
+            }
 
             // because `iter` was done, now we do one more
             maybe_report(iter + 1);
 
-            // Write out one sfen.
-            sfen_writer.write(th.id(), sfen);
+            records.push_back(sfen);
         }
 
-        return false;
+        record_writer.write(records);
+        (void)th;
+
+        return done;
     }
 
     void TrainingDataGeneratorNonPv::report(uint64_t done, uint64_t new_done)
@@ -394,7 +400,7 @@ namespace Stockfish::Tools
         uint64_t count = 1'000'000;
 
         // Add a random number to the end of the file name.
-        std::string sfen_format = "bin";
+        std::string sfen_format = "fsf";
 
         string token;
         while (true)
@@ -448,10 +454,9 @@ namespace Stockfish::Tools
 
         if (!sfen_format.empty())
         {
-            if (sfen_format == "bin")
-                params.sfen_format = SfenOutputType::Bin;
-            else
-                cout << "WARNING: Unknown sfen format `" << sfen_format << "`. Using bin\n";
+            // Only the training data format of Fairy-Stockfish (version 2) is written
+            if (sfen_format != "fsf")
+                cout << "WARNING: Unknown data format `" << sfen_format << "`. Using fsf\n";
         }
 
         params.enforce_constraints();

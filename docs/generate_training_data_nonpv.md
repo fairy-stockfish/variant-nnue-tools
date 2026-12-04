@@ -36,6 +36,6 @@ Currently the following options are available:
 
 `book` - a path to an opening book to use for the starting positions. Currently only .epd format is supported. If not specified then the starting position is always the standard chess starting position.
 
-`data_format` - format of the training data to use. Only `bin` is supported. Default: `bin`.
+`data_format` - format of the training data to use. Only `fsf` (the training data format of Fairy-Stockfish, version 2: FEN based records with a header naming the variant, see `src/tools/training_data.h`) is supported. Default: `fsf`. The extension `.fsf` is added to the output file name.
 
 `seed` - seed for the PRNG. Can be either a number or a string. If it's a string then its hash will be used. If not specified then the current time will be used.
