@@ -410,6 +410,7 @@ void search_mcts_cmd(Position& pos, istringstream& is)
     << "#define PIECE_COUNT " << v->nnueMaxPieces << std::endl
     << "#define POCKETS " << (v->nnueUsePockets ? "true" : "false") << std::endl
     << "#define KING_SQUARES " << v->nnueKingSquare << std::endl
+    << "#define HAS_KING " << (v->nnueKing != NO_PIECE_TYPE ? 1 : 0) << std::endl
     << "#define DATA_SIZE " << DATA_SIZE << std::endl;
 
     if (out1.is_open()) {
