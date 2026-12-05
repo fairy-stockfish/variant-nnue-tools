@@ -58,6 +58,6 @@ Currently the following options are available:
 
 `adjudicate_draws_by_insufficient_mating_material` - either 0 or 1. If 1 then position with insufficient material will be adjudicated as draws. Default: 1.
 
-`data_format` - format of the training data to use. Only `fsf` (the training data format of Fairy-Stockfish, version 2: FEN based records with a header naming the variant, see `src/tools/training_data.h`) is supported. Default: `fsf`. The extension `.fsf` is added to the output file name.
+`data_format` - format of the training data to use. Only `fsf` (the training data format of Fairy-Stockfish, version 2: FEN based records with a header naming the variant, see `src/tools/training_data.h`) is supported. Default: `fsf`. The extension `.fsf` is added to the output file name. The files can be compressed with gzip to about a quarter of their size, e.g. `gzip data.fsf`, `python -m gzip data.fsf` or 7-Zip (archive format gzip); the trainer reads compressed files directly.
 
 `seed` - seed for the PRNG. Can be either a number or a string. If it's a string then its hash will be used. If not specified then the current time will be used.
