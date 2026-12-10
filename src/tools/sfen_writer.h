@@ -23,20 +23,31 @@ namespace Stockfish::Tools {
     {
         // File name to write and number of threads to create
         SfenWriter(std::string filename_, int thread_num, uint64_t save_count, SfenOutputType sfen_output_type, size_t buffer_size = 5000)
-            : sfen_write_size(buffer_size)
+            : SfenWriter(std::vector<std::string>{filename_}, thread_num, save_count, sfen_output_type, buffer_size)
         {
+        }
+
+        // Multiple output files that receive records in lockstep: write_group() takes one record
+        // per file, and record i of every file always belongs to the same group,
+        // e.g., the same position with different labels.
+        SfenWriter(const std::vector<std::string>& filenames_, int thread_num, uint64_t save_count, SfenOutputType sfen_output_type, size_t buffer_size = 5000)
+            : stride(filenames_.size()), sfen_write_size(buffer_size * filenames_.size())
+        {
+            assert(stride >= 1);
             sfen_buffers_pool.reserve((size_t)thread_num * 10);
             sfen_buffers.resize(thread_num);
             sfen_buffer_mutexes = std::make_unique<std::mutex[]>(thread_num);
             periodic_flush_interval = std::chrono::minutes(1);
             last_periodic_flush = std::chrono::steady_clock::now();
 
-            auto out = sync_region_cout.new_region();
-            out << "INFO (sfen_writer): Creating new data file at " << filename_ << std::endl;
-
             sfen_format = sfen_output_type;
-            output_file_stream = create_new_sfen_output(filename_, sfen_format);
-            filename = filename_;
+            filenames = filenames_;
+            for (const auto& f : filenames)
+            {
+                auto out = sync_region_cout.new_region();
+                out << "INFO (sfen_writer): Creating new data file at " << f << std::endl;
+                output_file_streams.emplace_back(create_new_sfen_output(f, sfen_format));
+            }
             save_every = save_count;
 
             finished = false;
@@ -50,7 +61,7 @@ namespace Stockfish::Tools {
 
             finished = true;
             file_worker_thread.join();
-            output_file_stream.reset();
+            output_file_streams.clear();
 
 #if !defined(NDEBUG)
             {
@@ -63,6 +74,13 @@ namespace Stockfish::Tools {
         }
 
         void write(size_t thread_id, const PackedSfenValue& psv)
+        {
+            assert(stride == 1);
+            write_group(thread_id, &psv);
+        }
+
+        // Write one record to each output file (group of `stride` records).
+        void write_group(size_t thread_id, const PackedSfenValue* group)
         {
             // We have a buffer for each thread and add it there.
             // If the buffer overflows, write it to a file.
@@ -86,7 +104,7 @@ namespace Stockfish::Tools {
                     buf->reserve(sfen_write_size);
                 }
 
-                buf->push_back(psv);
+                buf->insert(buf->end(), group, group + stride);
 
                 if (buf->size() >= sfen_write_size)
                     full_buf = std::move(buf);
@@ -164,13 +182,28 @@ namespace Stockfish::Tools {
                 {
                     for (auto& buf : buffers)
                     {
-                        output_file_stream->write(*buf);
+                        // Buffers always contain whole groups
+                        assert(buf->size() % stride == 0);
+                        const size_t groups = buf->size() / stride;
 
-                        sfen_write_count += buf->size();
+                        if (stride == 1)
+                            output_file_streams[0]->write(*buf);
+                        else
+                        {
+                            PSVector part(groups);
+                            for (size_t j = 0; j < stride; ++j)
+                            {
+                                for (size_t i = 0; i < groups; ++i)
+                                    part[i] = (*buf)[i * stride + j];
+                                output_file_streams[j]->write(part);
+                            }
+                        }
+
+                        sfen_write_count += groups;
 
                         // Add the processed number here, and if it exceeds save_every,
                         // change the file name and reset this counter.
-                        sfen_write_count_current_file += buf->size();
+                        sfen_write_count_current_file += groups;
                         if (sfen_write_count_current_file >= save_every)
                         {
                             sfen_write_count_current_file = 0;
@@ -181,11 +214,14 @@ namespace Stockfish::Tools {
                             // Rename the file and open it again.
                             // Add ios::app in consideration of overwriting.
                             // (Depending on the operation, it may not be necessary.)
-                            std::string new_filename = filename + "_" + std::to_string(n);
-                            output_file_stream = create_new_sfen_output(new_filename, sfen_format);
+                            for (size_t j = 0; j < stride; ++j)
+                            {
+                                std::string new_filename = filenames[j] + "_" + std::to_string(n);
+                                output_file_streams[j] = create_new_sfen_output(new_filename, sfen_format);
 
-                            auto out = sync_region_cout.new_region();
-                            out << "INFO (sfen_writer): Creating new data file at " << new_filename << std::endl;
+                                auto out = sync_region_cout.new_region();
+                                out << "INFO (sfen_writer): Creating new data file at " << new_filename << std::endl;
+                            }
                         }
                     }
                 }
@@ -194,13 +230,16 @@ namespace Stockfish::Tools {
 
     private:
 
-        std::unique_ptr<BasicSfenOutputStream> output_file_stream;
+        // Number of output files, records are buffered in groups of this size
+        size_t stride = 1;
+
+        std::vector<std::unique_ptr<BasicSfenOutputStream>> output_file_streams;
 
         // A new net is saved after every save_every sfens are processed.
         uint64_t save_every = std::numeric_limits<uint64_t>::max();
 
-        // File name passed in the constructor
-        std::string filename;
+        // File names passed in the constructor
+        std::vector<std::string> filenames;
 
         // Thread to write to the file
         std::thread file_worker_thread;

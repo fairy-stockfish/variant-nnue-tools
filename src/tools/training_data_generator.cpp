@@ -156,17 +156,9 @@ namespace Stockfish::Tools
             const Params& prm
         ) :
             params(prm),
-            sfen_writer(prm.output_file_name, prm.num_threads, prm.save_every, prm.sfen_format)
+            sfen_writer(output_file_names(prm), prm.num_threads, prm.save_every, prm.sfen_format),
+            num_extra_labels(output_file_names(prm).size() - 1)
         {
-            if (!prm.mcts_output_file_name.empty())
-                extra_writers.emplace_back(std::make_unique<SfenWriter>(prm.mcts_output_file_name, prm.num_threads, prm.save_every, prm.sfen_format));
-            if (!prm.mcts_best_output_file_name.empty())
-                extra_writers.emplace_back(std::make_unique<SfenWriter>(prm.mcts_best_output_file_name, prm.num_threads, prm.save_every, prm.sfen_format));
-            if (!prm.ab_output_file_name.empty())
-                extra_writers.emplace_back(std::make_unique<SfenWriter>(prm.ab_output_file_name, prm.num_threads, prm.save_every, prm.sfen_format));
-            if (!prm.softmax_output_file_name.empty())
-                extra_writers.emplace_back(std::make_unique<SfenWriter>(prm.softmax_output_file_name, prm.num_threads, prm.save_every, prm.sfen_format));
-
             hash.resize(GENSFEN_HASH_SIZE);
             prngs.reserve(prm.num_threads);
             auto seed = prm.seed;
@@ -202,8 +194,19 @@ namespace Stockfish::Tools
         // sfen exporter
         SfenWriter sfen_writer;
 
-        // exporters for alternative labels (same order as in label_extra())
-        std::vector<std::unique_ptr<SfenWriter>> extra_writers;
+        // The main output and the outputs for alternative labels (same order as in label_extra()).
+        // A single writer keeps the records of all files aligned.
+        static std::vector<std::string> output_file_names(const Params& prm)
+        {
+            std::vector<std::string> names = {prm.output_file_name};
+            for (const auto* f : {&prm.mcts_output_file_name, &prm.mcts_best_output_file_name,
+                                  &prm.ab_output_file_name, &prm.softmax_output_file_name})
+                if (!f->empty())
+                    names.push_back(*f);
+            return names;
+        }
+
+        size_t num_extra_labels;
 
         // statistics: [0] main label, [1..] extra labels
         static constexpr int MAX_LABELS = 5;
@@ -291,8 +294,6 @@ namespace Stockfish::Tools
         Threads.wait_for_workers_finished();
 
         sfen_writer.flush();
-        for (auto& w : extra_writers)
-            w->flush();
 
         if (label_count > 0)
         {
@@ -359,7 +360,7 @@ namespace Stockfish::Tools
             bool should_resign = prng.rand(10) > 1;
             // Vectors for holding the sfens in the current simulated game.
             // [0] is the main output, the others hold the alternative labels.
-            std::vector<PSVector> packed_sfens(1 + extra_writers.size());
+            std::vector<PSVector> packed_sfens(1 + num_extra_labels);
             for (auto& v : packed_sfens)
                 v.reserve(params.write_maxply + MAX_PLY);
 
@@ -444,7 +445,7 @@ namespace Stockfish::Tools
                     // Alternative labels. This has to be done before the main entry
                     // is written as the searches change the thread state.
                     std::vector<Value> labels = {search_value};
-                    if (!extra_writers.empty())
+                    if (!num_extra_labels == 0)
                     {
                         label_nodes[0] += search_nodes;
                         label_micros[0] += search_micros;
@@ -879,9 +880,10 @@ namespace Stockfish::Tools
             maybe_report(iter + 1, draw_counter);
 
             // Write out one sfen, and the same position with the alternative labels.
-            sfen_writer.write(th.id(), sfens[0][i]);
-            for (size_t j = 0; j < extra_writers.size(); ++j)
-                extra_writers[j]->write(th.id(), sfens[j + 1][i]);
+            PackedSfenValue group[MAX_LABELS];
+            for (size_t j = 0; j < sfens.size(); ++j)
+                group[j] = sfens[j][i];
+            sfen_writer.write_group(th.id(), group);
         }
 
         return false;
