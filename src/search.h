@@ -134,6 +134,12 @@ namespace MCTS {
     Depth leafDepth,
     float explorationFactor);
 
+  std::pair<Value, Value> search_mcts_label(
+    Position& pos,
+    std::uint64_t numPlayouts,
+    Depth leafDepth,
+    float explorationFactor);
+
   std::vector<MctsContinuation> search_mcts_multipv(
     Position& pos,
     std::uint64_t numPlayouts,

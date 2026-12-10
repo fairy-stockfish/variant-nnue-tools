@@ -53,8 +53,8 @@ void dbg_hit_on(bool c, bool b);
 void dbg_mean_of(int v);
 void dbg_print();
 
-/// Debug macro to write to std::err if NDEBUG flag is set, and do nothing otherwise
-#if defined(NDEBUG)
+/// Debug macro to write to std::err if DEBUG_MCTS is defined, and do nothing otherwise
+#if defined(DEBUG_MCTS)
 #define debug 1 && std::cerr
 #else
 #define debug 0 && std::cerr

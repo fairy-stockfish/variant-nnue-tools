@@ -2701,9 +2701,9 @@ namespace Search
             auto& cont = continuations[i];
 
             cont.numVisits   = child.numVisits;
+            cont.actionValue = 1.0f - (child.actionValue / child.actionValueWeight); // child value is with opposite sign
             cont.value       = reward_to_value(cont.actionValue);
             cont.pv          = get_pv(child);
-            cont.actionValue = 1.0f - (child.actionValue / child.actionValueWeight); // child value is with opposite sign
         }
 
         std::stable_sort( continuations.begin(),
@@ -2985,7 +2985,6 @@ namespace Search
         th->rootDepth = 0;
         th->nmpMinPly = th->bestMoveChanges = th->failedHighCnt = 0;
         th->ttHitAverage = TtHitAverageWindow * TtHitAverageResolution / 2;
-        th->nodes = 0;
       }
 
 
@@ -2994,16 +2993,19 @@ namespace Search
 
       Value terminal_value(Position& pos) const {
 
-        if (MoveList<LEGAL>(pos).size() == 0)
-        {
-          Value variantResult;
-          Value result =  pos.is_game_end(variantResult) ? variantResult
-                        : pos.checkers()                 ? pos.checkmate_value()
-                                                         : pos.stalemate_value();
+        // Variant specific game ends (e.g., flag/hill reached, n-check, extinction)
+        // can occur while legal moves are still available, so check them first.
+        Value result;
+        if (pos.is_immediate_game_end(result, ply))
           return result;
-        }
 
-        if (ply >= MAX_PLY - 2 || pos.is_optional_game_end())
+        if (MoveList<LEGAL>(pos).size() == 0)
+          return pos.checkers() ? pos.checkmate_value(ply) : pos.stalemate_value(ply);
+
+        if (pos.is_optional_game_end(result, ply))
+          return result;
+
+        if (ply >= MAX_PLY - 2)
           return VALUE_DRAW;
 
         return VALUE_NONE;
@@ -3309,6 +3311,9 @@ namespace Search
 
         create_new_root(pos);
 
+        // Count the nodes of all leaf searches of this MCTS search
+        th->nodes = 0;
+
         ply = 1;
         maximumPly = ply;
         numPlayouts = 0;
@@ -3323,8 +3328,35 @@ namespace Search
                             Depth leafDepth,
                             float explorationFactor)
     {
-      MonteCarloTreeSearch mcts{};
-      return mcts.search_new(pos, numPlayouts, leafDepth, explorationFactor);
+      auto mcts = std::make_unique<MonteCarloTreeSearch>();
+      return mcts->search_new(pos, numPlayouts, leafDepth, explorationFactor);
+    }
+
+
+    // search_mcts_label() : run MCTS and return root values usable as training labels:
+    // first the visit weighted average over the whole tree (like the root Q in Lc0
+    // training data), second the value of the best child.
+
+    std::pair<Value, Value> search_mcts_label( Position& pos,
+                                               uint64_t numPlayouts,
+                                               Depth leafDepth,
+                                               float explorationFactor)
+    {
+      auto mcts = std::make_unique<MonteCarloTreeSearch>();
+      mcts->search_new(pos, numPlayouts, leafDepth, explorationFactor);
+      const MCTSNode& root = mcts->rootNode;
+      if (root.is_leaf() || root.actionValueWeight <= 0.0f)
+        return { VALUE_NONE, VALUE_NONE };
+
+      // Do not use reward_to_value() here as it saturates to VALUE_KNOWN_WIN already at
+      // moderately high scores, which would make a poor training target.
+      auto to_value = [](float r) {
+        r = std::clamp(r, 0.001f, 0.999f);
+        return Value(std::lround(-sigmoidScale * std::log(1.0f / r - 1.0f)));
+      };
+      const Value bestValue = root.get_best_move().second;
+      return { to_value(root.actionValue / root.actionValueWeight),
+               std::abs(bestValue) < VALUE_KNOWN_WIN ? bestValue : to_value(value_to_reward(bestValue)) };
     }
 
 
@@ -3335,10 +3367,10 @@ namespace Search
                                                        Depth leafDepth,
                                                        float explorationFactor)
     {
-      MonteCarloTreeSearch mcts{};
-      mcts.search_new(pos, numPlayouts, leafDepth, explorationFactor);
+      auto mcts = std::make_unique<MonteCarloTreeSearch>();
+      mcts->search_new(pos, numPlayouts, leafDepth, explorationFactor);
 
-      return mcts.get_all_continuations();
+      return mcts->get_all_continuations();
     }
   }
 }

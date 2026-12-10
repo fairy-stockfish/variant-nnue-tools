@@ -101,6 +101,31 @@ namespace Stockfish::Tools
 
             std::string book;
 
+            // Alternative training labels for the same positions.
+            // Each enabled label type is written to its own file with exactly the
+            // same positions, moves and game results as the main (alpha-beta) output,
+            // so that the effect of the label (backup operator) can be tested in isolation.
+
+            // MCTS near the root with alpha-beta leaf searches. The same tree yields two labels:
+            // the average over the whole tree (mcts_output_file_name) and the
+            // value of the best child (mcts_best_output_file_name).
+            std::string mcts_output_file_name;
+            std::string mcts_best_output_file_name;
+            uint64_t mcts_playouts = 100;
+            int mcts_leaf_depth = 4;
+            float mcts_exploration = 0.25f;
+
+            // Plain alpha-beta label with a different depth, e.g. as a compute matched control.
+            std::string ab_output_file_name;
+            int ab_depth = 10;
+
+            // Soft backup at the root: expected score over the top MultiPV moves,
+            // weighted by softmax(score / softmax_temperature) (temperature in internal units).
+            std::string softmax_output_file_name;
+            int softmax_multi_pv = 8;
+            float softmax_temperature = 100.0f;
+            int softmax_depth = -1; // <= 0: same depth as main search
+
             void enforce_constraints()
             {
                 search_depth_max = std::max(search_depth_min, search_depth_max);
@@ -132,6 +157,15 @@ namespace Stockfish::Tools
             params(prm),
             sfen_writer(prm.output_file_name, prm.num_threads, prm.save_every, prm.sfen_format)
         {
+            if (!prm.mcts_output_file_name.empty())
+                extra_writers.emplace_back(std::make_unique<SfenWriter>(prm.mcts_output_file_name, prm.num_threads, prm.save_every, prm.sfen_format));
+            if (!prm.mcts_best_output_file_name.empty())
+                extra_writers.emplace_back(std::make_unique<SfenWriter>(prm.mcts_best_output_file_name, prm.num_threads, prm.save_every, prm.sfen_format));
+            if (!prm.ab_output_file_name.empty())
+                extra_writers.emplace_back(std::make_unique<SfenWriter>(prm.ab_output_file_name, prm.num_threads, prm.save_every, prm.sfen_format));
+            if (!prm.softmax_output_file_name.empty())
+                extra_writers.emplace_back(std::make_unique<SfenWriter>(prm.softmax_output_file_name, prm.num_threads, prm.save_every, prm.sfen_format));
+
             hash.resize(GENSFEN_HASH_SIZE);
             prngs.reserve(prm.num_threads);
             auto seed = prm.seed;
@@ -167,6 +201,19 @@ namespace Stockfish::Tools
         // sfen exporter
         SfenWriter sfen_writer;
 
+        // exporters for alternative labels (same order as in label_extra())
+        std::vector<std::unique_ptr<SfenWriter>> extra_writers;
+
+        // statistics: [0] main label, [1..] extra labels
+        static constexpr int MAX_LABELS = 5;
+        std::atomic<uint64_t> label_nodes[MAX_LABELS] = {};
+        std::atomic<uint64_t> label_micros[MAX_LABELS] = {};
+        std::atomic<uint64_t> label_count{0};
+        std::atomic<int64_t> label_abs_diff[MAX_LABELS] = {};
+
+        // Compute the alternative labels for the current position.
+        std::vector<Value> label_extra(Position& pos, int depth);
+
         SynchronizedRegionLogger::Region out;
 
         vector<Key> hash; // 64MB*sizeof(HASH_KEY) = 512MB
@@ -198,7 +245,7 @@ namespace Stockfish::Tools
 
         bool commit_psv(
             Thread& th,
-            PSVector& sfens,
+            std::vector<PSVector>& sfens,
             int8_t lastTurnIsWin,
             std::atomic<uint64_t>& counter,
             std::atomic<uint64_t>& draw_counter,
@@ -243,6 +290,25 @@ namespace Stockfish::Tools
         Threads.wait_for_workers_finished();
 
         sfen_writer.flush();
+        for (auto& w : extra_writers)
+            w->flush();
+
+        if (label_count > 0)
+        {
+            const uint64_t n = label_count;
+            std::vector<std::string> names = {"alpha-beta"};
+            if (!params.mcts_output_file_name.empty()) names.push_back("mcts");
+            if (!params.mcts_best_output_file_name.empty()) names.push_back("mcts_best");
+            if (!params.ab_output_file_name.empty()) names.push_back("ab_extra");
+            if (!params.softmax_output_file_name.empty()) names.push_back("softmax");
+            std::cout << "\nINFO: Label statistics over " << n << " labelled positions:\n";
+            for (size_t i = 0; i < names.size(); ++i)
+                std::cout << "  - " << std::setw(10) << names[i]
+                          << ": avg nodes " << label_nodes[i] / n
+                          << ", avg time " << label_micros[i] / n << " us"
+                          << (i ? ", avg |label - ab label| " + std::to_string(label_abs_diff[i] / int64_t(n)) : std::string())
+                          << std::endl;
+        }
 
         if (limit % REPORT_STATS_EVERY != 0)
         {
@@ -290,9 +356,11 @@ namespace Stockfish::Tools
 
             int resign_counter = 0;
             bool should_resign = prng.rand(10) > 1;
-            // Vector for holding the sfens in the current simulated game.
-            PSVector packed_sfens;
-            packed_sfens.reserve(params.write_maxply + MAX_PLY);
+            // Vectors for holding the sfens in the current simulated game.
+            // [0] is the main output, the others hold the alternative labels.
+            std::vector<PSVector> packed_sfens(1 + extra_writers.size());
+            for (auto& v : packed_sfens)
+                v.reserve(params.write_maxply + MAX_PLY);
 
             // Precomputed flags. Used internally by choose_random_move.
             vector<uint8_t> random_move_flag = generate_random_move_flags(prng);
@@ -318,7 +386,11 @@ namespace Stockfish::Tools
                 // Starting search calls init_for_search
                 auto [eval_value, eval_pv] = Search::search(pos, pos.checkers() || pos.is_immediate_game_end() ? 0 : -1);
                 auto [qsearch_value, qsearch_pv] = Search::search(pos, 0);
+                const auto search_start = std::chrono::steady_clock::now();
                 auto [search_value, search_pv] = Search::search(pos, depth, 1, params.nodes);
+                const uint64_t search_nodes = th.nodes.load(std::memory_order_relaxed);
+                const uint64_t search_micros = std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now() - search_start).count();
 
                 // This has to be performed after search because it needs to know
                 // rootMoves which are filled in init_for_search.
@@ -368,21 +440,40 @@ namespace Stockfish::Tools
                     && !(params.filter_checks && pos.gives_check(search_pv[0]))
                     && !(params.filter_promotions && (type_of(search_pv[0]) == PROMOTION || type_of(search_pv[0]) == PIECE_PROMOTION)))
                 {
-                    auto& psv = packed_sfens.emplace_back();
+                    // Alternative labels. This has to be done before the main entry
+                    // is written as the searches change the thread state.
+                    std::vector<Value> labels = {search_value};
+                    if (!extra_writers.empty())
+                    {
+                        label_nodes[0] += search_nodes;
+                        label_micros[0] += search_micros;
+                        auto extra = label_extra(pos, depth);
+                        labels.insert(labels.end(), extra.begin(), extra.end());
+                        label_count++;
+                        for (size_t i = 1; i < labels.size(); ++i)
+                            label_abs_diff[i] += std::abs(labels[i] - search_value);
+                    }
+
+                    PackedSfenValue base;
 
                     // Here we only write the position data.
                     // Result is added after the whole game is done.
-                    pos.sfen_pack(psv.sfen);
+                    pos.sfen_pack(base.sfen);
+                    base.move = search_pv[0];
+                    base.gamePly = ply;
 
-                    // For check counting variants the training target should subtract the check bonus
-                    if (pos.check_counting())
+                    for (size_t i = 0; i < packed_sfens.size(); ++i)
                     {
-                        search_value -=  6 * 1200 / (5 * pos.checks_remaining( pos.side_to_move()))
-                                       - 6 * 1200 / (5 * pos.checks_remaining(~pos.side_to_move()));
+                        Value v = labels[i];
+                        // For check counting variants the training target should subtract the check bonus
+                        if (pos.check_counting())
+                        {
+                            v -=  6 * 1200 / (5 * pos.checks_remaining( pos.side_to_move()))
+                                - 6 * 1200 / (5 * pos.checks_remaining(~pos.side_to_move()));
+                        }
+                        auto& psv = packed_sfens[i].emplace_back(base);
+                        psv.score = v;
                     }
-                    psv.score = search_value;
-                    psv.move = search_pv[0];
-                    psv.gamePly = ply;
                 }
 
                 // Update the next move according to best search result or random move.
@@ -416,6 +507,82 @@ namespace Stockfish::Tools
                 }
             }
         }
+    }
+
+    std::vector<Value> TrainingDataGenerator::label_extra(Position& pos, int depth)
+    {
+        std::vector<Value> labels;
+        Thread& th = *pos.this_thread();
+        size_t idx = 1;
+
+        // Run f() and account its cost to the next `slots` labels
+        auto timed = [&](auto&& f, int slots = 1) {
+            const auto start = std::chrono::steady_clock::now();
+            Value v = f();
+            const uint64_t micros = std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - start).count();
+            const uint64_t nodes = th.nodes.load(std::memory_order_relaxed);
+            for (int i = 0; i < slots; ++i, ++idx)
+            {
+                label_micros[idx] += micros;
+                label_nodes[idx] += nodes;
+            }
+            return v;
+        };
+
+        const bool want_avg = !params.mcts_output_file_name.empty();
+        const bool want_best = !params.mcts_best_output_file_name.empty();
+        if (want_avg || want_best)
+        {
+            Value best = VALUE_NONE;
+            Value avg = timed([&]() {
+                auto [a, b] = Search::MCTS::search_mcts_label(pos, params.mcts_playouts, Depth(params.mcts_leaf_depth),
+                                                              params.mcts_exploration);
+                // Fall back to a plain search if MCTS could not produce a value
+                if (a == VALUE_NONE)
+                    a = b = Search::search(pos, depth, 1, params.nodes).first;
+                best = b;
+                return a;
+            }, int(want_avg) + int(want_best));
+            if (want_avg)
+                labels.push_back(avg);
+            if (want_best)
+                labels.push_back(best);
+        }
+
+        if (!params.ab_output_file_name.empty())
+            labels.push_back(timed([&]() { return Search::search(pos, params.ab_depth, 1, params.nodes).first; }));
+
+        if (!params.softmax_output_file_name.empty())
+        {
+            labels.push_back(timed([&]() {
+                const int d = params.softmax_depth > 0 ? params.softmax_depth : depth;
+                Search::search(pos, d, params.softmax_multi_pv, params.nodes);
+                const auto& rm = th.rootMoves;
+                const size_t n = std::min(rm.size(), (size_t)params.softmax_multi_pv);
+                if (n == 0)
+                    return VALUE_DRAW;
+                // Mate/TB scores: keep the plain maximum
+                if (std::abs(rm[0].score) >= VALUE_KNOWN_WIN)
+                    return rm[0].score;
+                // Expected score (in winning probability space) under a softmax policy
+                const double T = std::max(1e-3, (double)params.softmax_temperature);
+                const double best = rm[0].score;
+                double wsum = 0, esum = 0;
+                for (size_t i = 0; i < n; ++i)
+                {
+                    const double s = std::clamp((double)rm[i].score, -(double)VALUE_KNOWN_WIN, (double)VALUE_KNOWN_WIN);
+                    const double w = std::exp((s - best) / T);
+                    const double p = 1.0 / (1.0 + std::exp(-s / 600.0));
+                    wsum += w;
+                    esum += w * p;
+                }
+                const double e = std::clamp(esum / wsum, 1e-4, 1.0 - 1e-4);
+                return Value(std::lround(-600.0 * std::log(1.0 / e - 1.0)));
+            }));
+        }
+
+        return labels;
     }
 
     bool TrainingDataGenerator::was_seen_before(const Position& pos)
@@ -670,7 +837,7 @@ namespace Stockfish::Tools
     // sfens has already been reached and the process ends.
     bool TrainingDataGenerator::commit_psv(
         Thread& th,
-        PSVector& sfens,
+        std::vector<PSVector>& sfens,
         int8_t result,
         std::atomic<uint64_t>& counter,
         std::atomic<uint64_t>& draw_counter,
@@ -686,15 +853,16 @@ namespace Stockfish::Tools
 
         // From the final stage (one step before) to the first stage, give information on the outcome of the game for each stage.
         // The phases stored in sfens are assumed to be continuous (in order).
-        for (auto it = sfens.rbegin(); it != sfens.rend(); ++it)
-        {
-            // The side to move is packed as the lowest bit of the first byte
-            const Color side_to_move = side_to_move_from_sfen(*it);
-            it->game_result = side_to_move == result_color ? result : -result;
-        }
+        for (auto& vec : sfens)
+            for (auto it = vec.rbegin(); it != vec.rend(); ++it)
+            {
+                // The side to move is packed as the lowest bit of the first byte
+                const Color side_to_move = side_to_move_from_sfen(*it);
+                it->game_result = side_to_move == result_color ? result : -result;
+            }
 
         // Write sfens in move order to make potential compression easier
-        for (auto& sfen : sfens)
+        for (size_t i = 0; i < sfens[0].size(); ++i)
         {
             // Return true if there is already enough data generated.
             const auto iter = counter.fetch_add(1);
@@ -705,8 +873,10 @@ namespace Stockfish::Tools
             draw_counter += result == 0;
             maybe_report(iter + 1, draw_counter);
 
-            // Write out one sfen.
-            sfen_writer.write(th.id(), sfen);
+            // Write out one sfen, and the same position with the alternative labels.
+            sfen_writer.write(th.id(), sfens[0][i]);
+            for (size_t j = 0; j < extra_writers.size(); ++j)
+                extra_writers[j]->write(th.id(), sfens[j + 1][i]);
         }
 
         return false;
@@ -832,6 +1002,28 @@ namespace Stockfish::Tools
                 is >> sfen_format;
             else if (token == "seed")
                 is >> params.seed;
+            else if (token == "mcts_output_file_name")
+                is >> params.mcts_output_file_name;
+            else if (token == "mcts_playouts")
+                is >> params.mcts_playouts;
+            else if (token == "mcts_leaf_depth")
+                is >> params.mcts_leaf_depth;
+            else if (token == "mcts_exploration")
+                is >> params.mcts_exploration;
+            else if (token == "mcts_best_output_file_name")
+                is >> params.mcts_best_output_file_name;
+            else if (token == "ab_output_file_name")
+                is >> params.ab_output_file_name;
+            else if (token == "ab_depth")
+                is >> params.ab_depth;
+            else if (token == "softmax_output_file_name")
+                is >> params.softmax_output_file_name;
+            else if (token == "softmax_multi_pv")
+                is >> params.softmax_multi_pv;
+            else if (token == "softmax_temperature")
+                is >> params.softmax_temperature;
+            else if (token == "softmax_depth")
+                is >> params.softmax_depth;
             else if (token == "set_recommended_uci_options")
             {
                 UCI::setoption("Skill Level", "20");
@@ -908,6 +1100,23 @@ namespace Stockfish::Tools
             << "  - filter_captures        = " << params.filter_captures << endl
             << "  - filter_checks          = " << params.filter_checks << endl
             << "  - filter_promotions      = " << params.filter_promotions << endl;
+        if (!params.mcts_output_file_name.empty() || !params.mcts_best_output_file_name.empty())
+            std::cout
+            << "  - mcts_output_file_name  = " << params.mcts_output_file_name << endl
+            << "  - mcts_playouts          = " << params.mcts_playouts << endl
+            << "  - mcts_leaf_depth        = " << params.mcts_leaf_depth << endl
+            << "  - mcts_exploration       = " << params.mcts_exploration << endl
+            << "  - mcts_best_output_file_name = " << params.mcts_best_output_file_name << endl;
+        if (!params.ab_output_file_name.empty())
+            std::cout
+            << "  - ab_output_file_name    = " << params.ab_output_file_name << endl
+            << "  - ab_depth               = " << params.ab_depth << endl;
+        if (!params.softmax_output_file_name.empty())
+            std::cout
+            << "  - softmax_output_file_name = " << params.softmax_output_file_name << endl
+            << "  - softmax_multi_pv       = " << params.softmax_multi_pv << endl
+            << "  - softmax_temperature    = " << params.softmax_temperature << endl
+            << "  - softmax_depth          = " << params.softmax_depth << endl;
 
         // Show if the training data generator uses NNUE.
         Eval::NNUE::verify();
