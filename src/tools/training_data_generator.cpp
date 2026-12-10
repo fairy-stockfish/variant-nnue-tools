@@ -114,6 +114,7 @@ namespace Stockfish::Tools
             uint64_t mcts_playouts = 100;
             int mcts_leaf_depth = 4;
             float mcts_exploration = 0.25f;
+            bool mcts_best_by_visits = true; // best child = most visited (else max value)
 
             // Plain alpha-beta label with a different depth, e.g. as a compute matched control.
             std::string ab_output_file_name;
@@ -541,7 +542,7 @@ namespace Stockfish::Tools
             Value best = VALUE_NONE;
             Value avg = timed([&]() {
                 auto [a, b] = Search::MCTS::search_mcts_label(pos, params.mcts_playouts, Depth(params.mcts_leaf_depth),
-                                                              params.mcts_exploration);
+                                                              params.mcts_exploration, params.mcts_best_by_visits);
                 // Fall back to a plain search if MCTS could not produce a value
                 if (a == VALUE_NONE)
                     a = b = Search::search(pos, depth, 1, params.nodes).first;
@@ -1014,6 +1015,8 @@ namespace Stockfish::Tools
                 is >> params.mcts_leaf_depth;
             else if (token == "mcts_exploration")
                 is >> params.mcts_exploration;
+            else if (token == "mcts_best_by_visits")
+                is >> params.mcts_best_by_visits;
             else if (token == "mcts_best_output_file_name")
                 is >> params.mcts_best_output_file_name;
             else if (token == "ab_output_file_name")
@@ -1110,7 +1113,8 @@ namespace Stockfish::Tools
             << "  - mcts_playouts          = " << params.mcts_playouts << endl
             << "  - mcts_leaf_depth        = " << params.mcts_leaf_depth << endl
             << "  - mcts_exploration       = " << params.mcts_exploration << endl
-            << "  - mcts_best_output_file_name = " << params.mcts_best_output_file_name << endl;
+            << "  - mcts_best_output_file_name = " << params.mcts_best_output_file_name << endl
+            << "  - mcts_best_by_visits    = " << params.mcts_best_by_visits << endl;
         if (!params.ab_output_file_name.empty())
             std::cout
             << "  - ab_output_file_name    = " << params.ab_output_file_name << endl

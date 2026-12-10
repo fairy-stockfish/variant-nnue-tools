@@ -3047,8 +3047,10 @@ namespace Search
           // If we have some parent score then use an aspiration window.
           // We know what to expect.
           Value delta = Value(18);
-          Value alpha = std::max(node.parent->leafSearchEval - delta, -VALUE_INFINITE);
-          Value beta = std::min(node.parent->leafSearchEval + delta, VALUE_INFINITE);
+          // The parent score is from the opponent's point of view
+          const Value expected = -node.parent->leafSearchEval;
+          Value alpha = std::max(expected - delta, -VALUE_INFINITE);
+          Value beta = std::min(expected + delta, VALUE_INFINITE);
           while (true)
           {
             const Value value = Stockfish::search<PV>(pos, stack + ply, alpha, beta, leafDepth, false);
@@ -3353,7 +3355,8 @@ namespace Search
     std::pair<Value, Value> search_mcts_label( Position& pos,
                                                uint64_t numPlayouts,
                                                Depth leafDepth,
-                                               float explorationFactor)
+                                               float explorationFactor,
+                                               bool bestByVisits)
     {
       auto mcts = std::make_unique<MonteCarloTreeSearch>();
       mcts->search_new(pos, numPlayouts, leafDepth, explorationFactor);
@@ -3367,7 +3370,21 @@ namespace Search
         r = std::clamp(r, 0.001f, 0.999f);
         return Value(std::lround(-sigmoidScale * std::log(1.0f / r - 1.0f)));
       };
-      const Value bestValue = root.get_best_move(true).second;
+      Value bestValue = root.get_best_move(true).second;
+      if (bestByVisits)
+      {
+        // Value of the most visited child (like best_q in Lc0 training data),
+        // the maximum over children suffers from selection bias.
+        const MCTSNode* best = nullptr;
+        for (int i = 0; i < root.numChildren; ++i)
+        {
+          const MCTSNode& c = root.children[i];
+          if (c.leafSearchDepth != DEPTH_NONE && (!best || c.numVisits > best->numVisits))
+            best = &c;
+        }
+        if (best)
+          bestValue = reward_to_value(1.0f - best->actionValue / best->actionValueWeight);
+      }
       return { to_value(root.actionValue / root.actionValueWeight),
                std::abs(bestValue) < VALUE_KNOWN_WIN ? bestValue : to_value(value_to_reward(bestValue)) };
     }
