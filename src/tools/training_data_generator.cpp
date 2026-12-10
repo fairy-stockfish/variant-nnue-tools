@@ -448,7 +448,11 @@ namespace Stockfish::Tools
                         label_nodes[0] += search_nodes;
                         label_micros[0] += search_micros;
                         auto extra = label_extra(pos, depth);
-                        labels.insert(labels.end(), extra.begin(), extra.end());
+                        // Keep the alternative labels in the range of the main label, which is
+                        // bounded by the eval limit adjudication (no mate scores).
+                        const int bound = std::max(params.eval_limit, std::abs((int)search_value));
+                        for (Value v : extra)
+                            labels.push_back(Value(std::clamp((int)v, -bound, bound)));
                         label_count++;
                         for (size_t i = 1; i < labels.size(); ++i)
                             label_abs_diff[i] += std::abs(labels[i] - search_value);

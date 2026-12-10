@@ -2548,16 +2548,29 @@ namespace Search
       // get_best_move() returns a pair (move,value) leading to the best child,
       // according to the action value heuristic.
 
-      std::pair<Move, Value> get_best_move() const {
+      // With searchedOnly, children that only have a prior (no leaf search or
+      // terminal value yet) are ignored, unless there are no other children.
+
+      std::pair<Move, Value> get_best_move(bool searchedOnly = false) const {
 
         assert(!is_leaf());
         assert(numChildren > 0);
+
+        if (searchedOnly)
+        {
+          bool anySearched = false;
+          for (int i = 0; i < numChildren && !anySearched; ++i)
+            anySearched = children[i].leafSearchDepth != DEPTH_NONE;
+          searchedOnly = anySearched;
+        }
 
         int bestIdx = -1;
         float bestValue = std::numeric_limits<float>::lowest();
         for (int i = 0; i < numChildren ; ++i)
         {
           MCTSNode& child = children[i];
+          if (searchedOnly && child.leafSearchDepth == DEPTH_NONE)
+            continue;
           // The "best" is the one with the best action value.
           // Child values are with opposite signs.
           const float r = 1.0f - (child.actionValue / child.actionValueWeight);
@@ -3354,7 +3367,7 @@ namespace Search
         r = std::clamp(r, 0.001f, 0.999f);
         return Value(std::lround(-sigmoidScale * std::log(1.0f / r - 1.0f)));
       };
-      const Value bestValue = root.get_best_move().second;
+      const Value bestValue = root.get_best_move(true).second;
       return { to_value(root.actionValue / root.actionValueWeight),
                std::abs(bestValue) < VALUE_KNOWN_WIN ? bestValue : to_value(value_to_reward(bestValue)) };
     }
