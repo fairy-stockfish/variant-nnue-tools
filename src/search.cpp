@@ -2444,6 +2444,12 @@ namespace Search
       return fast_sigmoid(static_cast<float>(v) * (1.0f / sigmoidScale));
     }
 
+    // First play urgency (as in Lc0): if >= 0, an unvisited child is valued at the
+    // parent's current Q minus this reduction (in reward units) instead of its prior.
+    // The default prior is about the parent's eval for every child, so even with
+    // explorationFactor 0 the search keeps expanding siblings; FPU sharpens it.
+    thread_local float fpuReduction = -1.0f;
+
     // struct MCTSNode : store info at one node of the MCTS algorithm
 
     struct MCTSNode {
@@ -2480,6 +2486,11 @@ namespace Search
         // Otherwise we have some averaged score or the eval already.
         float reward = child.numVisits == 0 ? child.prior
                                             : child.actionValue / child.actionValueWeight;
+
+        // First play urgency: value unvisited children (child perspective) from the
+        // parent's current Q (parent perspective) minus the reduction.
+        if (child.numVisits == 0 && fpuReduction >= 0.0f && actionValueWeight > 0.0f)
+            reward = std::clamp(1.0f - (actionValue / actionValueWeight - fpuReduction), 0.0f, 1.0f);
 
         if (flipPerspective)
           reward = 1.0f - reward;
@@ -2936,7 +2947,12 @@ namespace Search
         Thread* const thread = pos.this_thread();
         const Square prevSq = to_sq(node.prevMove);
         const Move countermove = thread->counterMoves[pos.piece_on(prevSq)][prevSq];
-        const Move ttMove = MOVE_NONE; // TODO: retrieve tt move
+        // The leaf search of this node has just stored its best move in the TT,
+        // try it first. This matters with first play urgency, where the first
+        // children are explored much more than the later ones.
+        bool ttHit;
+        const TTEntry* tte = TT.probe(pos.key(), ttHit);
+        const Move ttMove = ttHit ? tte->move() : MOVE_NONE;
         const Move* const killers = stack[ply].killers;
         const Depth depth = leafDepth + 1;
 
@@ -3356,10 +3372,13 @@ namespace Search
                                                uint64_t numPlayouts,
                                                Depth leafDepth,
                                                float explorationFactor,
-                                               bool bestByVisits)
+                                               bool bestByVisits,
+                                               float fpu)
     {
       auto mcts = std::make_unique<MonteCarloTreeSearch>();
+      fpuReduction = fpu;
       mcts->search_new(pos, numPlayouts, leafDepth, explorationFactor);
+      fpuReduction = -1.0f;
       const MCTSNode& root = mcts->rootNode;
       if (root.is_leaf() || root.actionValueWeight <= 0.0f)
         return { VALUE_NONE, VALUE_NONE };

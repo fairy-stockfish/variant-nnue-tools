@@ -139,7 +139,8 @@ namespace MCTS {
     std::uint64_t numPlayouts,
     Depth leafDepth,
     float explorationFactor,
-    bool bestByVisits);
+    bool bestByVisits,
+    float fpuReduction = -1.0f);
 
   std::vector<MctsContinuation> search_mcts_multipv(
     Position& pos,
