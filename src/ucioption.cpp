@@ -70,6 +70,9 @@ void on_eval_file(const Option& ) { Eval::NNUE::init(); }
 void on_prune_at_shallow_depth(const Option& o) {
     Search::prune_at_shallow_depth = o;
 }
+void on_search_disable(const Option& o) {
+    Search::disabled_techniques = Search::parse_disabled_techniques(o);
+}
 void on_enable_transposition_table(const Option& o) {
     TranspositionTable::enable_transposition_table = o;
 }
@@ -234,6 +237,10 @@ void init(OptionsMap& o) {
   o["EvalSaveDir"] << Option("evalsave");
   // Prune at shallow depth on PV nodes. False is recommended when using fixed depth search.
   o["PruneAtShallowDepth"] << Option(true, on_prune_at_shallow_depth);
+  // Comma-separated list of search techniques to disable, e.g. "nmp,lmp,see".
+  // Names: rfp nmp probcut iir lmp hist fut see se lmr qsfut qssee qshist,
+  // groups: shallow (lmp,hist,fut,see) qs (qsfut,qssee,qshist) early (rfp,nmp,probcut) all.
+  o["SearchDisable"] << Option("", on_search_disable);
   // Enable transposition table.
   o["EnableTranspositionTable"] << Option(true, on_enable_transposition_table);
 }

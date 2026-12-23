@@ -19,6 +19,7 @@
 #ifndef SEARCH_H_INCLUDED
 #define SEARCH_H_INCLUDED
 
+#include <string>
 #include <vector>
 
 #include "misc.h"
@@ -36,6 +37,28 @@ namespace Search {
 constexpr int CounterMovePruneThreshold = 0;
 
 extern bool prune_at_shallow_depth;
+
+/// Individually disableable search techniques (e.g., for training data generation).
+/// Set via the "SearchDisable" UCI option as a comma-separated list of names.
+enum SearchTechnique : uint32_t {
+  ST_RFP      = 1 << 0,  // Step 7: reverse futility pruning (child node futility)
+  ST_NMP      = 1 << 1,  // Step 8: null move pruning
+  ST_PROBCUT  = 1 << 2,  // Step 9 + 11: ProbCut
+  ST_IIR      = 1 << 3,  // Step 10: internal iterative reduction
+  ST_LMP      = 1 << 4,  // Step 13: move count pruning
+  ST_HIST     = 1 << 5,  // Step 13: capture/continuation history pruning
+  ST_FUT      = 1 << 6,  // Step 13: parent node futility pruning
+  ST_SEE      = 1 << 7,  // Step 13: SEE pruning of captures and quiets
+  ST_SE       = 1 << 8,  // Step 14: singular extension and multi-cut
+  ST_LMR      = 1 << 9,  // Step 16: late move reductions
+  ST_QSFUT    = 1 << 10, // qsearch futility and move count pruning
+  ST_QSSEE    = 1 << 11, // qsearch SEE pruning
+  ST_QSHIST   = 1 << 12  // qsearch continuation history pruning
+};
+
+extern uint32_t disabled_techniques;
+inline bool enabled(SearchTechnique t) { return !(disabled_techniques & t); }
+uint32_t parse_disabled_techniques(const std::string& s);
 
 /// Stack struct keeps track of the information we need to remember from nodes
 /// shallower and deeper in the tree during the search. Each search thread has

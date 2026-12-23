@@ -62,7 +62,8 @@ SRCS = benchmark.cpp bitbase.cpp bitboard.cpp endgame.cpp evaluate.cpp main.cpp 
 	tools/opening_book.cpp \
 	tools/convert.cpp \
 	tools/transform.cpp \
-	tools/stats.cpp
+	tools/stats.cpp \
+	tools/search_quality.cpp
 
 OBJS = $(notdir $(SRCS:.cpp=.o))
 

@@ -52,6 +52,40 @@ using namespace Search;
 using namespace std;
 
 bool Search::prune_at_shallow_depth = true;
+uint32_t Search::disabled_techniques = 0;
+
+uint32_t Search::parse_disabled_techniques(const std::string& str) {
+  static const std::vector<std::pair<std::string, uint32_t>> names = {
+    {"rfp", ST_RFP}, {"nmp", ST_NMP}, {"probcut", ST_PROBCUT}, {"iir", ST_IIR},
+    {"lmp", ST_LMP}, {"hist", ST_HIST}, {"fut", ST_FUT}, {"see", ST_SEE},
+    {"se", ST_SE}, {"lmr", ST_LMR}, {"qsfut", ST_QSFUT}, {"qssee", ST_QSSEE},
+    {"qshist", ST_QSHIST},
+    {"shallow", ST_LMP | ST_HIST | ST_FUT | ST_SEE},
+    {"qs", ST_QSFUT | ST_QSSEE | ST_QSHIST},
+    {"early", ST_RFP | ST_NMP | ST_PROBCUT},
+  };
+  uint32_t mask = 0;
+  std::string s = str;
+  std::replace(s.begin(), s.end(), ',', ' ');
+  std::istringstream is(s);
+  std::string tok;
+  while (is >> tok)
+  {
+      if (tok == "none" || tok == "<empty>")
+          continue;
+      if (tok == "all")
+      {
+          for (auto& n : names) mask |= n.second;
+          continue;
+      }
+      bool found = false;
+      for (auto& n : names)
+          if (n.first == tok) { mask |= n.second; found = true; }
+      if (!found)
+          sync_cout << "info string Unknown search technique " << tok << sync_endl;
+  }
+  return mask;
+}
 
 namespace {
 
@@ -924,6 +958,7 @@ namespace {
 
     // Step 7. Futility pruning: child node (~50 Elo)
     if (   !PvNode
+        &&  enabled(ST_RFP)
         &&  depth < 9 - 3 * pos.blast_on_capture()
         &&  eval - futility_margin(depth, improving) * (1 + pos.check_counting() + 2 * pos.must_capture() + pos.extinction_single_piece() + !pos.checking_permitted()) >= beta
         &&  eval < VALUE_KNOWN_WIN) // Do not return unproven wins
@@ -931,6 +966,7 @@ namespace {
 
     // Step 8. Null move search with verification search (~40 Elo)
     if (   !PvNode
+        &&  enabled(ST_NMP)
         && (ss-1)->currentMove != MOVE_NULL
         && (ss-1)->statScore < 23767
         &&  eval >= beta
@@ -987,6 +1023,7 @@ namespace {
     // If we have a good enough capture and a reduced search returns a value
     // much above beta, we can (almost) safely prune the previous move.
     if (   !PvNode
+        &&  enabled(ST_PROBCUT)
         &&  depth > 4
         &&  abs(beta) < VALUE_TB_WIN_IN_MAX_PLY
         // if value from transposition table is lower than probCutBeta, don't attempt probCut
@@ -1049,6 +1086,7 @@ namespace {
 
     // Step 10. If the position is not in TT, decrease depth by 2
     if (   PvNode
+        && enabled(ST_IIR)
         && depth >= 6
         && !ttMove)
         depth -= 2;
@@ -1061,6 +1099,7 @@ moves_loop: // When in check, search starts from here
     probCutBeta = beta + 409;
     if (   ss->inCheck
         && !PvNode
+        && enabled(ST_PROBCUT)
         && depth >= 4
         && ttCapture
         && (tte->bound() & BOUND_LOWER)
@@ -1144,7 +1183,7 @@ moves_loop: // When in check, search starts from here
           && bestValue > VALUE_TB_LOSS_IN_MAX_PLY)
       {
           // Skip quiet moves if movecount exceeds our FutilityMoveCount threshold
-          moveCountPruning = moveCount >= futility_move_count(improving, depth, pos);
+          moveCountPruning = enabled(ST_LMP) && moveCount >= futility_move_count(improving, depth, pos);
 
           // Reduced depth of the next LMR search
           int lmrDepth = std::max(newDepth - reduction(improving, depth, moveCount), 0);
@@ -1158,24 +1197,27 @@ moves_loop: // When in check, search starts from here
           {
               // Capture history based pruning when the move doesn't give check
               if (   !givesCheck
+                  && enabled(ST_HIST)
                   && lmrDepth < 1
                   && captureHistory[movedPiece][to_sq(move)][type_of(pos.piece_on(to_sq(move)))] < 0)
                   continue;
 
               // SEE based pruning
-              if (!pos.see_ge(move, Value(-218 - 120 * pos.captures_to_hand()) * depth)) // (~25 Elo)
+              if (enabled(ST_SEE) && !pos.see_ge(move, Value(-218 - 120 * pos.captures_to_hand()) * depth)) // (~25 Elo)
                   continue;
           }
           else
           {
               // Continuation history based pruning (~20 Elo)
               if (   lmrDepth < 5
+                  && enabled(ST_HIST)
                   && (*contHist[0])[history_slot(movedPiece)][to_sq(move)] < CounterMovePruneThreshold
                   && (*contHist[1])[history_slot(movedPiece)][to_sq(move)] < CounterMovePruneThreshold)
                   continue;
 
               // Futility pruning: parent node (~5 Elo)
               if (   lmrDepth < 7
+                  && enabled(ST_FUT)
                   && !ss->inCheck
                   && !pos.extinction_single_piece()
                   && ss->staticEval + (174 + 157 * lmrDepth) * (1 + pos.check_counting()) <= alpha
@@ -1186,7 +1228,7 @@ moves_loop: // When in check, search starts from here
                   continue;
 
               // Prune moves with negative SEE (~20 Elo)
-              if (!(pos.walling_rule() == DUCK) && !pos.see_ge(move, Value(-(30 - std::min(lmrDepth, 18) + 10 * !!pos.flag_region(pos.side_to_move())) * lmrDepth * lmrDepth)))
+              if (enabled(ST_SEE) && !(pos.walling_rule() == DUCK) && !pos.see_ge(move, Value(-(30 - std::min(lmrDepth, 18) + 10 * !!pos.flag_region(pos.side_to_move())) * lmrDepth * lmrDepth)))
                   continue;
           }
       }
@@ -1199,6 +1241,7 @@ moves_loop: // When in check, search starts from here
       // a reduced search on all the other moves but the ttMove and if the
       // result is lower than ttValue minus a margin, then we will extend the ttMove.
       if (   !rootNode
+          &&  enabled(ST_SE)
           &&  depth >= 7 - 2 * (pos.count<KING>() == 1)
           &&  move == ttMove
           && !excludedMove // Avoid recursive singular search
@@ -1281,6 +1324,7 @@ moves_loop: // When in check, search starts from here
       // been searched. In general we would like to reduce them, but there are many
       // cases where we extend a son if it has good chances to be "interesting".
       if (    depth >= 3
+          &&  enabled(ST_LMR)
           &&  moveCount > 1 + 2 * rootNode
           && !(pos.must_capture() && pos.has_capture())
           && (  !captureOrPromotion
@@ -1649,6 +1693,7 @@ moves_loop: // When in check, search starts from here
 
       // Futility pruning and moveCount pruning
       if (    bestValue > VALUE_TB_LOSS_IN_MAX_PLY
+          && enabled(ST_QSFUT)
           && !givesCheck
           && !(   pos.extinction_value() == -VALUE_MATE
                && pos.piece_on(to_sq(move))
@@ -1677,6 +1722,7 @@ moves_loop: // When in check, search starts from here
 
       // Do not search moves with negative SEE values
       if (    bestValue > VALUE_TB_LOSS_IN_MAX_PLY
+          && enabled(ST_QSSEE)
           && !pos.see_ge(move))
           continue;
 
@@ -1698,6 +1744,7 @@ moves_loop: // When in check, search starts from here
 
       // Continuation history based pruning
       if (  !captureOrPromotion
+          && enabled(ST_QSHIST)
           && bestValue > VALUE_TB_LOSS_IN_MAX_PLY
           && (*contHist[0])[history_slot(pos.moved_piece(move))][to_sq(move)] < CounterMovePruneThreshold
           && (*contHist[1])[history_slot(pos.moved_piece(move))][to_sq(move)] < CounterMovePruneThreshold)
