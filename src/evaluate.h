@@ -32,44 +32,43 @@ class Position;
 
 namespace Eval {
 
-  std::string trace(Position& pos);
-  Value evaluate(const Position& pos);
-  Value eval_king(const Position& pos);
-  // Whether UCI_Variant is chess, cached to avoid option lookups in the evaluation
-  extern bool isChessVariant;
+std::string trace(Position& pos);
+Value       evaluate(const Position& pos);
+Value       eval_king(const Position& pos);
+// Whether UCI_Variant is chess, cached to avoid option lookups in the evaluation
+extern bool isChessVariant;
 
-  // The default net name MUST follow the format nn-[SHA256 first 12 digits].nnue
-  // for the build process (profile-build and fishtest) to work. Do not change the
-  // name of the macro, as it is used in the Makefile.
-  #define EvalFileDefaultName   "nn-3475407dc199.nnue"
+// The default net name MUST follow the format nn-[SHA256 first 12 digits].nnue
+// for the build process (profile-build and fishtest) to work. Do not change the
+// name of the macro, as it is used in the Makefile.
+#define EvalFileDefaultName "nn-3475407dc199.nnue"
 
-  namespace NNUE {
-    enum struct UseNNUEMode
-    {
-      False,
-      True,
-      Pure
-    };
+namespace NNUE {
+enum struct UseNNUEMode {
+    False,
+    True,
+    Pure
+};
 
-    extern UseNNUEMode useNNUE;
-    extern std::string eval_file_loaded;
+extern UseNNUEMode useNNUE;
+extern std::string eval_file_loaded;
 
-    std::string trace(Position& pos);
-    Value evaluate(const Position& pos, bool adjusted = false);
+std::string trace(Position& pos);
+Value       evaluate(const Position& pos, bool adjusted = false);
 
-    void init();
-    void verify();
+void init();
+void verify();
 
-    bool load_eval(std::string name, std::istream& stream);
-    bool save_eval(std::ostream& stream);
-    bool save_eval(const std::optional<std::string>& filename);
+bool load_eval(std::string name, std::istream& stream);
+bool save_eval(std::ostream& stream);
+bool save_eval(const std::optional<std::string>& filename);
 
-  } // namespace NNUE
+}  // namespace NNUE
 
-} // namespace Eval
+}  // namespace Eval
 
 extern const Variant* currentNnueVariant;
 
-} // namespace Stockfish
+}  // namespace Stockfish
 
-#endif // #ifndef EVALUATE_H_INCLUDED
+#endif  // #ifndef EVALUATE_H_INCLUDED

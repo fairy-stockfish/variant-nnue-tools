@@ -52,14 +52,14 @@ extern vector<string> setup_bench(const Position&, istream&);
 
 namespace {
 
-  // position() is called when engine receives the "position" UCI command.
-  // The function sets up the position described in the given FEN string ("fen")
-  // or the starting position ("startpos") and then makes the moves given in the
-  // following move list ("moves").
+// position() is called when engine receives the "position" UCI command.
+// The function sets up the position described in the given FEN string ("fen")
+// or the starting position ("startpos") and then makes the moves given in the
+// following move list ("moves").
 
-  void position(Position& pos, istringstream& is, StateListPtr& states) {
+void position(Position& pos, istringstream& is, StateListPtr& states) {
 
-    Move m;
+    Move   m;
     string token, fen;
 
     is >> token;
@@ -69,7 +69,7 @@ namespace {
     if (token == "startpos")
     {
         fen = variants.find(Options["UCI_Variant"])->second->startFen;
-        is >> token; // Consume "moves" token if any
+        is >> token;  // Consume "moves" token if any
     }
     else if (token == "fen" || token == "sfen")
         while (is >> token && token != "moves")
@@ -77,8 +77,9 @@ namespace {
     else
         return;
 
-    states = StateListPtr(new std::deque<StateInfo>(1)); // Drop old and create a new one
-    pos.set(variants.find(Options["UCI_Variant"])->second, fen, Options["UCI_Chess960"], &states->back(), Threads.main(), sfen);
+    states = StateListPtr(new std::deque<StateInfo>(1));  // Drop old and create a new one
+    pos.set(variants.find(Options["UCI_Variant"])->second, fen, Options["UCI_Chess960"],
+            &states->back(), Threads.main(), sfen);
 
     // Parse move list (if any)
     while (is >> token && (m = UCI::to_move(pos, token)) != MOVE_NONE)
@@ -86,38 +87,38 @@ namespace {
         states->emplace_back();
         pos.do_move(m, states->back());
     }
-  }
+}
 
-  // trace_eval() prints the evaluation for the current position, consistent with the UCI
-  // options set so far.
+// trace_eval() prints the evaluation for the current position, consistent with the UCI
+// options set so far.
 
-  void trace_eval(Position& pos) {
+void trace_eval(Position& pos) {
 
     StateListPtr states(new std::deque<StateInfo>(1));
-    Position p;
+    Position     p;
     p.set(pos.variant(), pos.fen(), Options["UCI_Chess960"], &states->back(), Threads.main());
 
     Eval::NNUE::verify();
 
     sync_cout << "\n" << Eval::trace(p) << sync_endl;
-  }
+}
 
 
-  // setoption() is called when engine receives the "setoption" UCI command. The
-  // function updates the UCI option ("name") to the given value ("value").
+// setoption() is called when engine receives the "setoption" UCI command. The
+// function updates the UCI option ("name") to the given value ("value").
 
-  void setoption_from_stream(istringstream& is) {
+void setoption_from_stream(istringstream& is) {
 
     string token, name, value;
 
-    is >> token; // Consume "name" token
+    is >> token;  // Consume "name" token
 
     if (CurrentProtocol == UCCI)
         name = token;
     else
-    // Read option name (can contain spaces)
-    while (is >> token && token != "value")
-        name += (name.empty() ? "" : " ") + token;
+        // Read option name (can contain spaces)
+        while (is >> token && token != "value")
+            name += (name.empty() ? "" : " ") + token;
 
     // Read option value (can contain spaces)
     while (is >> token)
@@ -130,47 +131,67 @@ namespace {
         Options[name] = value;
     else
         sync_cout << "No such option: " << name << sync_endl;
-  }
+}
 
 
-  // go() is called when engine receives the "go" UCI command. The function sets
-  // the thinking time and other parameters from the input string, then starts
-  // the search.
+// go() is called when engine receives the "go" UCI command. The function sets
+// the thinking time and other parameters from the input string, then starts
+// the search.
 
-  void go(Position& pos, istringstream& is, StateListPtr& states, const std::vector<Move>& banmoves = {}) {
+void go(Position&                pos,
+        istringstream&           is,
+        StateListPtr&            states,
+        const std::vector<Move>& banmoves = {}) {
 
     Search::LimitsType limits;
-    string token;
-    bool ponderMode = false;
+    string             token;
+    bool               ponderMode = false;
 
-    limits.startTime = now(); // As early as possible!
+    limits.startTime = now();  // As early as possible!
 
-    limits.banmoves = banmoves;
-    bool isUsi = CurrentProtocol == USI;
-    int secResolution = Options["usemillisec"] ? 1 : 1000;
+    limits.banmoves    = banmoves;
+    bool isUsi         = CurrentProtocol == USI;
+    int  secResolution = Options["usemillisec"] ? 1 : 1000;
 
     while (is >> token)
-        if (token == "searchmoves") // Needs to be the last command on the line
+        if (token == "searchmoves")  // Needs to be the last command on the line
             while (is >> token)
                 limits.searchmoves.push_back(UCI::to_move(pos, token));
 
-        else if (token == "wtime")     is >> limits.time[isUsi ? BLACK : WHITE];
-        else if (token == "btime")     is >> limits.time[isUsi ? WHITE : BLACK];
-        else if (token == "winc")      is >> limits.inc[isUsi ? BLACK : WHITE];
-        else if (token == "binc")      is >> limits.inc[isUsi ? WHITE : BLACK];
-        else if (token == "movestogo") is >> limits.movestogo;
-        else if (token == "depth")     is >> limits.depth;
-        else if (token == "nodes")     is >> limits.nodes;
-        else if (token == "movetime")  is >> limits.movetime;
-        else if (token == "mate")      is >> limits.mate;
-        else if (token == "perft")     is >> limits.perft;
-        else if (token == "infinite")  limits.infinite = 1;
-        else if (token == "ponder")    ponderMode = true;
+        else if (token == "wtime")
+            is >> limits.time[isUsi ? BLACK : WHITE];
+        else if (token == "btime")
+            is >> limits.time[isUsi ? WHITE : BLACK];
+        else if (token == "winc")
+            is >> limits.inc[isUsi ? BLACK : WHITE];
+        else if (token == "binc")
+            is >> limits.inc[isUsi ? WHITE : BLACK];
+        else if (token == "movestogo")
+            is >> limits.movestogo;
+        else if (token == "depth")
+            is >> limits.depth;
+        else if (token == "nodes")
+            is >> limits.nodes;
+        else if (token == "movetime")
+            is >> limits.movetime;
+        else if (token == "mate")
+            is >> limits.mate;
+        else if (token == "perft")
+            is >> limits.perft;
+        else if (token == "infinite")
+            limits.infinite = 1;
+        else if (token == "ponder")
+            ponderMode = true;
         // UCCI commands
-        else if (token == "time")         is >> limits.time[pos.side_to_move()], limits.time[pos.side_to_move()] *= secResolution;
-        else if (token == "opptime")      is >> limits.time[~pos.side_to_move()], limits.time[~pos.side_to_move()] *= secResolution;
-        else if (token == "increment")    is >> limits.inc[pos.side_to_move()], limits.inc[pos.side_to_move()] *= secResolution;
-        else if (token == "oppincrement") is >> limits.inc[~pos.side_to_move()], limits.inc[~pos.side_to_move()] *= secResolution;
+        else if (token == "time")
+            is >> limits.time[pos.side_to_move()], limits.time[pos.side_to_move()] *= secResolution;
+        else if (token == "opptime")
+            is >> limits.time[~pos.side_to_move()],
+              limits.time[~pos.side_to_move()] *= secResolution;
+        else if (token == "increment")
+            is >> limits.inc[pos.side_to_move()], limits.inc[pos.side_to_move()] *= secResolution;
+        else if (token == "oppincrement")
+            is >> limits.inc[~pos.side_to_move()], limits.inc[~pos.side_to_move()] *= secResolution;
         // USI commands
         else if (token == "byoyomi")
         {
@@ -182,19 +203,20 @@ namespace {
         }
 
     Threads.start_thinking(pos, states, limits, ponderMode);
-  }
+}
 
-  // bench() is called when engine receives the "bench" command. Firstly
-  // a list of UCI commands is setup according to bench parameters, then
-  // it is run one by one printing a summary at the end.
+// bench() is called when engine receives the "bench" command. Firstly
+// a list of UCI commands is setup according to bench parameters, then
+// it is run one by one printing a summary at the end.
 
-  void bench(Position& pos, istream& args, StateListPtr& states) {
+void bench(Position& pos, istream& args, StateListPtr& states) {
 
-    string token;
+    string   token;
     uint64_t num, nodes = 0, cnt = 1;
 
     vector<string> list = setup_bench(pos, args);
-    num = count_if(list.begin(), list.end(), [](string s) { return s.find("go ") == 0 || s.find("eval") == 0; });
+    num                 = count_if(list.begin(), list.end(),
+                                   [](string s) { return s.find("go ") == 0 || s.find("eval") == 0; });
 
     TimePoint elapsed = now();
 
@@ -208,32 +230,36 @@ namespace {
             cerr << "\nPosition: " << cnt++ << '/' << num << " (" << pos.fen() << ")" << endl;
             if (token == "go")
             {
-               go(pos, is, states);
-               Threads.main()->wait_for_search_finished();
-               nodes += Threads.nodes_searched();
+                go(pos, is, states);
+                Threads.main()->wait_for_search_finished();
+                nodes += Threads.nodes_searched();
             }
             else
-               trace_eval(pos);
+                trace_eval(pos);
         }
-        else if (token == "setoption")  setoption_from_stream(is);
-        else if (token == "position")   position(pos, is, states);
-        else if (token == "ucinewgame") { Search::clear(); elapsed = now(); } // Search::clear() may take some while
+        else if (token == "setoption")
+            setoption_from_stream(is);
+        else if (token == "position")
+            position(pos, is, states);
+        else if (token == "ucinewgame")
+        {
+            Search::clear();
+            elapsed = now();
+        }  // Search::clear() may take some while
     }
 
-    elapsed = now() - elapsed + 1; // Ensure positivity to avoid a 'divide by zero'
+    elapsed = now() - elapsed + 1;  // Ensure positivity to avoid a 'divide by zero'
 
-    dbg_print(); // Just before exiting
+    dbg_print();  // Just before exiting
 
     cerr << "\n==========================="
-         << "\nTotal time (ms) : " << elapsed
-         << "\nNodes searched  : " << nodes
+         << "\nTotal time (ms) : " << elapsed << "\nNodes searched  : " << nodes
          << "\nNodes/second    : " << 1000 * nodes / elapsed << endl;
-  }
+}
 
-} // namespace
+}  // namespace
 
-void UCI::setoption(const std::string& name, const std::string& value)
-{
+void UCI::setoption(const std::string& name, const std::string& value) {
     if (Options.count(name))
         Options[name] = value;
     else
@@ -244,91 +270,90 @@ void UCI::setoption(const std::string& name, const std::string& value)
 // and a game-ply. The model fits rather accurately the LTC fishtest statistics.
 int win_rate_model(Value v, int ply) {
 
-   // The model captures only up to 240 plies, so limit input (and rescale)
-   double m = std::min(240, ply) / 64.0;
+    // The model captures only up to 240 plies, so limit input (and rescale)
+    double m = std::min(240, ply) / 64.0;
 
-   // Coefficients of a 3rd order polynomial fit based on fishtest data
-   // for two parameters needed to transform eval to the argument of a
-   // logistic function.
-   double as[] = {-8.24404295, 64.23892342, -95.73056462, 153.86478679};
-   double bs[] = {-3.37154371, 28.44489198, -56.67657741,  72.05858751};
-   double a = (((as[0] * m + as[1]) * m + as[2]) * m) + as[3];
-   double b = (((bs[0] * m + bs[1]) * m + bs[2]) * m) + bs[3];
+    // Coefficients of a 3rd order polynomial fit based on fishtest data
+    // for two parameters needed to transform eval to the argument of a
+    // logistic function.
+    double as[] = {-8.24404295, 64.23892342, -95.73056462, 153.86478679};
+    double bs[] = {-3.37154371, 28.44489198, -56.67657741, 72.05858751};
+    double a    = (((as[0] * m + as[1]) * m + as[2]) * m) + as[3];
+    double b    = (((bs[0] * m + bs[1]) * m + bs[2]) * m) + bs[3];
 
-   // Transform eval to centipawns with limited range
-   double x = std::clamp(double(100 * v) / PawnValueEg, -1000.0, 1000.0);
+    // Transform eval to centipawns with limited range
+    double x = std::clamp(double(100 * v) / PawnValueEg, -1000.0, 1000.0);
 
-   // Return win rate in per mille (rounded to nearest)
-   return int(0.5 + 1000 / (1 + std::exp((a - x) / b)));
+    // Return win rate in per mille (rounded to nearest)
+    return int(0.5 + 1000 / (1 + std::exp((a - x) / b)));
 }
 
 // --------------------
 // Call qsearch(),search() directly for testing
 // --------------------
 
-void qsearch_cmd(Position& pos)
-{
-  cout << "qsearch : ";
-  auto pv = Search::qsearch(pos);
-  cout << "Value = " << pv.first << " , " << UCI::value(pv.first) << " , PV = ";
-  for (auto m : pv.second)
-    cout << UCI::move(pos, m) << " ";
-  cout << endl;
-}
-
-void search_cmd(Position& pos, istringstream& is)
-{
-  string token;
-  int depth = 1;
-  int multi_pv = (int)Options["MultiPV"];
-  while (is >> token)
-  {
-    if (token == "depth")
-      is >> depth;
-    if (token == "multipv")
-      is >> multi_pv;
-  }
-
-  cout << "search depth = " << depth << " , multi_pv = " << multi_pv << " : ";
-  auto pv = Search::search(pos, depth, multi_pv);
-  cout << "Value = " << pv.first << " , " << UCI::value(pv.first) << " , PV = ";
-  for (auto m : pv.second)
-    cout << UCI::move(pos, m) << " ";
-  cout << endl;
-}
-
-void search_mcts_cmd(Position& pos, istringstream& is)
-{
-  string token;
-  int nodes = 1000;
-  int leafDepth = 3;
-  float explorationFactor = 0.25f;
-  while (is >> token)
-  {
-    if (token == "nodes")
-      is >> nodes;
-    if (token == "leaf_depth")
-      is >> leafDepth;
-    if (token == "exploration_factor")
-      is >> explorationFactor;
-  }
-
-  cout << "search nodes = " << nodes << " , leaf_depth = " << leafDepth << " :\n";
-  auto continuations = Search::MCTS::search_mcts_multipv(pos, nodes, leafDepth, explorationFactor);
-  for (auto&& [numVisits, value, actionValue, pv] : continuations)
-  {
-    cout << "NumVisits = " << numVisits << " , Value = " << UCI::value(value) << " , ActionValue = " << actionValue << " , PV = ";
-    for (auto m : pv)
-      cout << UCI::move(pos, m) << " ";
+void qsearch_cmd(Position& pos) {
+    cout << "qsearch : ";
+    auto pv = Search::qsearch(pos);
+    cout << "Value = " << pv.first << " , " << UCI::value(pv.first) << " , PV = ";
+    for (auto m : pv.second)
+        cout << UCI::move(pos, m) << " ";
     cout << endl;
-  }
-  cout << endl;
 }
 
-  // load() is called when engine receives the "load" or "check" command.
-  // The function reads variant configuration files.
+void search_cmd(Position& pos, istringstream& is) {
+    string token;
+    int    depth    = 1;
+    int    multi_pv = (int) Options["MultiPV"];
+    while (is >> token)
+    {
+        if (token == "depth")
+            is >> depth;
+        if (token == "multipv")
+            is >> multi_pv;
+    }
 
-  void load(istringstream& is, bool check = false) {
+    cout << "search depth = " << depth << " , multi_pv = " << multi_pv << " : ";
+    auto pv = Search::search(pos, depth, multi_pv);
+    cout << "Value = " << pv.first << " , " << UCI::value(pv.first) << " , PV = ";
+    for (auto m : pv.second)
+        cout << UCI::move(pos, m) << " ";
+    cout << endl;
+}
+
+void search_mcts_cmd(Position& pos, istringstream& is) {
+    string token;
+    int    nodes             = 1000;
+    int    leafDepth         = 3;
+    float  explorationFactor = 0.25f;
+    while (is >> token)
+    {
+        if (token == "nodes")
+            is >> nodes;
+        if (token == "leaf_depth")
+            is >> leafDepth;
+        if (token == "exploration_factor")
+            is >> explorationFactor;
+    }
+
+    cout << "search nodes = " << nodes << " , leaf_depth = " << leafDepth << " :\n";
+    auto continuations =
+      Search::MCTS::search_mcts_multipv(pos, nodes, leafDepth, explorationFactor);
+    for (auto&& [numVisits, value, actionValue, pv] : continuations)
+    {
+        cout << "NumVisits = " << numVisits << " , Value = " << UCI::value(value)
+             << " , ActionValue = " << actionValue << " , PV = ";
+        for (auto m : pv)
+            cout << UCI::move(pos, m) << " ";
+        cout << endl;
+    }
+    cout << endl;
+}
+
+// load() is called when engine receives the "load" or "check" command.
+// The function reads variant configuration files.
+
+void load(istringstream& is, bool check = false) {
 
     string token;
     std::getline(is >> std::ws, token);
@@ -342,7 +367,7 @@ void search_mcts_cmd(Position& pos, istringstream& is)
 
         // Parse variant config till EOF marker
         stringstream ss;
-        std::string line;
+        std::string  line;
         while (std::getline(cin, line) && line != token)
             ss << line << std::endl;
         if (check)
@@ -365,15 +390,15 @@ void search_mcts_cmd(Position& pos, istringstream& is)
                 Options["VariantPath"] = token.erase(end + 1);
         }
     }
-  }
+}
 
-  // write_trainer_config() writes the variant.h and variant.py for the trainer
-  void write_trainer_config(istringstream& is) {
+// write_trainer_config() writes the variant.h and variant.py for the trainer
+void write_trainer_config(istringstream& is) {
     string variant = Options["UCI_Variant"];
-    string path = "";
+    string path    = "";
 
     is >> variant;
-    ostream* varianth = &std::cerr;
+    ostream* varianth  = &std::cerr;
     ostream* variantpy = &std::cerr;
     ofstream out1;
     ofstream out2;
@@ -392,28 +417,33 @@ void search_mcts_cmd(Position& pos, istringstream& is)
     std::cerr << "Writing config for variant " + variant << std::endl;
 
     const int dataSize = (v->maxFile + 1) * (v->maxRank + 1) + v->nnueMaxPieces * 5
-                        + popcount(v->pieceTypes) * 2 * 5 + 50 > 512 ? 1024 : 512;
+                             + popcount(v->pieceTypes) * 2 * 5 + 50
+                           > 512
+                         ? 1024
+                         : 512;
 
     if (dataSize > DATA_SIZE)
-        std::cerr << std::endl << "Warning: Recommended training data size " << dataSize
+        std::cerr << std::endl
+                  << "Warning: Recommended training data size " << dataSize
                   << " not compatible with current version. "
-                  << "Please recompile with largedata=yes" << std::endl << std::endl;
+                  << "Please recompile with largedata=yes" << std::endl
+                  << std::endl;
 
     if (out1.is_open())
         std::cerr << "Writing variant.h to " << path << std::endl;
     else
         std::cerr << "---------------- variant.h ---------------------" << std::endl;
-    *varianth
-    << "#define FILES " << v->maxFile + 1 << std::endl
-    << "#define RANKS " << v->maxRank + 1 << std::endl
-    << "#define PIECE_TYPES " << popcount(v->pieceTypes) << std::endl
-    << "#define PIECE_COUNT " << v->nnueMaxPieces << std::endl
-    << "#define POCKETS " << (v->nnueUsePockets ? "true" : "false") << std::endl
-    << "#define KING_SQUARES " << v->nnueKingSquare << std::endl
-    << "#define HAS_KING " << (v->nnueKing != NO_PIECE_TYPE ? 1 : 0) << std::endl
-    << "#define DATA_SIZE " << DATA_SIZE << std::endl;
+    *varianth << "#define FILES " << v->maxFile + 1 << std::endl
+              << "#define RANKS " << v->maxRank + 1 << std::endl
+              << "#define PIECE_TYPES " << popcount(v->pieceTypes) << std::endl
+              << "#define PIECE_COUNT " << v->nnueMaxPieces << std::endl
+              << "#define POCKETS " << (v->nnueUsePockets ? "true" : "false") << std::endl
+              << "#define KING_SQUARES " << v->nnueKingSquare << std::endl
+              << "#define HAS_KING " << (v->nnueKing != NO_PIECE_TYPE ? 1 : 0) << std::endl
+              << "#define DATA_SIZE " << DATA_SIZE << std::endl;
 
-    if (out1.is_open()) {
+    if (out1.is_open())
+    {
         out1.close();
     }
 
@@ -421,29 +451,30 @@ void search_mcts_cmd(Position& pos, istringstream& is)
         std::cerr << "Writing variant.py to " << path << std::endl;
     else
         std::cerr << "---------------- variant.py --------------------" << std::endl;
-    *variantpy
-    << "RANKS = " << v->maxRank + 1 << std::endl
-    << "FILES = " << v->maxFile + 1 << std::endl
-    << "SQUARES = RANKS * FILES" << std::endl
-    << "KING_SQUARES = " << v->nnueKingSquare << std::endl
-    << "PIECE_TYPES = " << popcount(v->pieceTypes) << std::endl
-    << "PIECES = 2 * PIECE_TYPES" << std::endl
-    << "USE_POCKETS = " << (v->nnueUsePockets ? "True" : "False") << std::endl
-    << "POCKETS = 2 * FILES if USE_POCKETS else 0" << std::endl
-    << std::endl
-    << "PIECE_VALUES = {" << std::endl;
+    *variantpy << "RANKS = " << v->maxRank + 1 << std::endl
+               << "FILES = " << v->maxFile + 1 << std::endl
+               << "SQUARES = RANKS * FILES" << std::endl
+               << "KING_SQUARES = " << v->nnueKingSquare << std::endl
+               << "PIECE_TYPES = " << popcount(v->pieceTypes) << std::endl
+               << "PIECES = 2 * PIECE_TYPES" << std::endl
+               << "USE_POCKETS = " << (v->nnueUsePockets ? "True" : "False") << std::endl
+               << "POCKETS = 2 * FILES if USE_POCKETS else 0" << std::endl
+               << std::endl
+               << "PIECE_VALUES = {" << std::endl;
     for (PieceSet ps = v->pieceTypes; ps;)
     {
         PieceType pt = pop_lsb(ps);
         if (pt != v->nnueKing)
-            *variantpy << "  " << v->pieceIndex[pt] + 1 << ": " << PieceValue[MG][pt] << "," << std::endl;
+            *variantpy << "  " << v->pieceIndex[pt] + 1 << ": " << PieceValue[MG][pt] << ","
+                       << std::endl;
     }
     *variantpy << "}" << std::endl;
 
-    if (out2.is_open()) {
+    if (out2.is_open())
+    {
         out2.close();
     }
-  }
+}
 
 
 /// UCI::loop() waits for a command from stdin, parses it and calls the appropriate
@@ -454,157 +485,189 @@ void search_mcts_cmd(Position& pos, istringstream& is)
 
 void UCI::loop(int argc, char* argv[]) {
 
-  Position pos;
-  string token, cmd;
-  StateListPtr states(new std::deque<StateInfo>(1));
+    Position     pos;
+    string       token, cmd;
+    StateListPtr states(new std::deque<StateInfo>(1));
 
-  assert(variants.find(Options["UCI_Variant"])->second != nullptr);
-  pos.set(variants.find(Options["UCI_Variant"])->second, variants.find(Options["UCI_Variant"])->second->startFen, false, &states->back(), Threads.main());
+    assert(variants.find(Options["UCI_Variant"])->second != nullptr);
+    pos.set(variants.find(Options["UCI_Variant"])->second,
+            variants.find(Options["UCI_Variant"])->second->startFen, false, &states->back(),
+            Threads.main());
 
-  for (int i = 1; i < argc; ++i)
-      cmd += std::string(argv[i]) + " ";
+    for (int i = 1; i < argc; ++i)
+        cmd += std::string(argv[i]) + " ";
 
-  // XBoard state machine
-  XBoard::stateMachine = new XBoard::StateMachine(pos, states);
-  // UCCI banmoves state
-  std::vector<Move> banmoves = {};
+    // XBoard state machine
+    XBoard::stateMachine = new XBoard::StateMachine(pos, states);
+    // UCCI banmoves state
+    std::vector<Move> banmoves = {};
 
-  if (argc > 1 && (std::strcmp(argv[1], "noautoload") == 0))
-  {
-      cmd = "";
-      argc = 1;
-  }
-  else if (argc == 1 || !(std::strcmp(argv[1], "load") == 0))
-  {
-      // Check environment for variants.ini file
-      char *envVariantPath = std::getenv("FAIRY_STOCKFISH_VARIANT_PATH");
-      if (envVariantPath != NULL)
-          Options["VariantPath"] = std::string(envVariantPath);
-  }
+    if (argc > 1 && (std::strcmp(argv[1], "noautoload") == 0))
+    {
+        cmd  = "";
+        argc = 1;
+    }
+    else if (argc == 1 || !(std::strcmp(argv[1], "load") == 0))
+    {
+        // Check environment for variants.ini file
+        char* envVariantPath = std::getenv("FAIRY_STOCKFISH_VARIANT_PATH");
+        if (envVariantPath != NULL)
+            Options["VariantPath"] = std::string(envVariantPath);
+    }
 
-  do {
-      if (argc == 1 && !getline(cin, cmd)) // Block here waiting for input or EOF
-          cmd = "quit";
+    do
+    {
+        if (argc == 1 && !getline(cin, cmd))  // Block here waiting for input or EOF
+            cmd = "quit";
 
-      istringstream is(cmd);
+        istringstream is(cmd);
 
-      token.clear(); // Avoid a stale if getline() returns empty or blank line
-      is >> skipws >> token;
+        token.clear();  // Avoid a stale if getline() returns empty or blank line
+        is >> skipws >> token;
 
-      if (    token == "quit"
-          ||  token == "stop")
-          Threads.stop = true;
+        if (token == "quit" || token == "stop")
+            Threads.stop = true;
 
-      // The GUI sends 'ponderhit' to tell us the user has played the expected move.
-      // So 'ponderhit' will be sent if we were told to ponder on the same move the
-      // user has played. We should continue searching but switch from pondering to
-      // normal search.
-      else if (token == "ponderhit")
-          Threads.main()->ponder = false; // Switch to normal search
+        // The GUI sends 'ponderhit' to tell us the user has played the expected move.
+        // So 'ponderhit' will be sent if we were told to ponder on the same move the
+        // user has played. We should continue searching but switch from pondering to
+        // normal search.
+        else if (token == "ponderhit")
+            Threads.main()->ponder = false;  // Switch to normal search
 
-      else if (token == "uci" || token == "usi" || token == "ucci" || token == "xboard" || token == "ucicyclone")
-      {
-          CurrentProtocol =  token == "uci"  ? (CurrentProtocol == UCI_CYCLONE ? UCI_CYCLONE : UCI_GENERAL)
-                           : token == "ucicyclone" ? UCI_CYCLONE
-                           : token == "usi"  ? USI
-                           : token == "ucci" ? UCCI
-                           : XBOARD;
-          string defaultVariant = string(
+        else if (token == "uci" || token == "usi" || token == "ucci" || token == "xboard"
+                 || token == "ucicyclone")
+        {
+            CurrentProtocol       = token == "uci"
+                                    ? (CurrentProtocol == UCI_CYCLONE ? UCI_CYCLONE : UCI_GENERAL)
+                                  : token == "ucicyclone" ? UCI_CYCLONE
+                                  : token == "usi"        ? USI
+                                  : token == "ucci"       ? UCCI
+                                                          : XBOARD;
+            string defaultVariant = string(
 #ifdef LARGEBOARDS
-                                           CurrentProtocol == USI  ? "shogi"
-                                         : CurrentProtocol == UCCI || CurrentProtocol == UCI_CYCLONE ? "xiangqi"
+              CurrentProtocol == USI                                      ? "shogi"
+              : CurrentProtocol == UCCI || CurrentProtocol == UCI_CYCLONE ? "xiangqi"
 #else
-                                           CurrentProtocol == USI  ? "minishogi"
-                                         : CurrentProtocol == UCCI || CurrentProtocol == UCI_CYCLONE ? "minixiangqi"
+              CurrentProtocol == USI                                      ? "minishogi"
+              : CurrentProtocol == UCCI || CurrentProtocol == UCI_CYCLONE ? "minixiangqi"
 #endif
-                                                           : "chess");
-          Options["UCI_Variant"].set_default(defaultVariant);
-          // The XBoard state machine sets up its position without a thread
-          if (CurrentProtocol == XBOARD)
-              XBoard::stateMachine->setboard();
-          else
-          {
-              std::istringstream ss("startpos");
-              position(pos, ss, states);
-          }
-          if (is_uci_dialect(CurrentProtocol) && token != "ucicyclone")
-              sync_cout << "id name " << engine_info(true)
-                          << "\n" << Options
-                          << "\n" << token << "ok"  << sync_endl;
-          // Allow to enforce protocol at startup
-          argc = 1;
-      }
+                                                                          : "chess");
+            Options["UCI_Variant"].set_default(defaultVariant);
+            // The XBoard state machine sets up its position without a thread
+            if (CurrentProtocol == XBOARD)
+                XBoard::stateMachine->setboard();
+            else
+            {
+                std::istringstream ss("startpos");
+                position(pos, ss, states);
+            }
+            if (is_uci_dialect(CurrentProtocol) && token != "ucicyclone")
+                sync_cout << "id name " << engine_info(true) << "\n"
+                          << Options << "\n"
+                          << token << "ok" << sync_endl;
+            // Allow to enforce protocol at startup
+            argc = 1;
+        }
 
-      else if (CurrentProtocol == XBOARD)
-          XBoard::stateMachine->process_command(token, is);
+        else if (CurrentProtocol == XBOARD)
+            XBoard::stateMachine->process_command(token, is);
 
-      else if (token == "setoption")  setoption_from_stream(is);
-      // UCCI-specific banmoves command
-      else if (token == "banmoves")
-          while (is >> token)
-              banmoves.push_back(UCI::to_move(pos, token));
-      else if (token == "go")         go(pos, is, states, banmoves);
-      else if (token == "position")   position(pos, is, states), banmoves.clear();
-      else if (token == "ucinewgame" || token == "usinewgame" || token == "uccinewgame") Search::clear();
-      else if (token == "isready")    sync_cout << "readyok" << sync_endl;
+        else if (token == "setoption")
+            setoption_from_stream(is);
+        // UCCI-specific banmoves command
+        else if (token == "banmoves")
+            while (is >> token)
+                banmoves.push_back(UCI::to_move(pos, token));
+        else if (token == "go")
+            go(pos, is, states, banmoves);
+        else if (token == "position")
+            position(pos, is, states), banmoves.clear();
+        else if (token == "ucinewgame" || token == "usinewgame" || token == "uccinewgame")
+            Search::clear();
+        else if (token == "isready")
+            sync_cout << "readyok" << sync_endl;
 
-      // Additional custom non-UCI commands, mainly for debugging.
-      // Do not use these commands during a search!
-      else if (token == "flip")     pos.flip();
-      else if (token == "bench")    bench(pos, is, states);
-      else if (token == "d")        sync_cout << pos << sync_endl;
-      else if (token == "eval")     trace_eval(pos);
-      else if (token == "compiler") sync_cout << compiler_info() << sync_endl;
-      else if (token == "export_net")
-      {
-          std::optional<std::string> filename;
-          std::string f;
-          if (is >> skipws >> f)
-              filename = f;
-          Eval::NNUE::save_eval(filename);
-      }
-      else if (token == "load")     { load(is); argc = 1; } // continue reading stdin
-      else if (token == "check")    load(is, true);
-      else if (token == "trainer_config") write_trainer_config(is);
-      // UCI-Cyclone omits the "position" keyword
-      else if (token == "fen" || token == "startpos")
-      {
+        // Additional custom non-UCI commands, mainly for debugging.
+        // Do not use these commands during a search!
+        else if (token == "flip")
+            pos.flip();
+        else if (token == "bench")
+            bench(pos, is, states);
+        else if (token == "d")
+            sync_cout << pos << sync_endl;
+        else if (token == "eval")
+            trace_eval(pos);
+        else if (token == "compiler")
+            sync_cout << compiler_info() << sync_endl;
+        else if (token == "export_net")
+        {
+            std::optional<std::string> filename;
+            std::string                f;
+            if (is >> skipws >> f)
+                filename = f;
+            Eval::NNUE::save_eval(filename);
+        }
+        else if (token == "load")
+        {
+            load(is);
+            argc = 1;
+        }  // continue reading stdin
+        else if (token == "check")
+            load(is, true);
+        else if (token == "trainer_config")
+            write_trainer_config(is);
+        // UCI-Cyclone omits the "position" keyword
+        else if (token == "fen" || token == "startpos")
+        {
 #ifdef LARGEBOARDS
-          if (CurrentProtocol == UCI_GENERAL && Options["UCI_Variant"] == "chess")
-          {
-              CurrentProtocol = UCI_CYCLONE;
-              Options["UCI_Variant"].set_default("xiangqi");
-          }
+            if (CurrentProtocol == UCI_GENERAL && Options["UCI_Variant"] == "chess")
+            {
+                CurrentProtocol = UCI_CYCLONE;
+                Options["UCI_Variant"].set_default("xiangqi");
+            }
 #endif
-          is.seekg(0);
-          position(pos, is, states);
-      }
-      else if (token == "generate_training_data") Tools::generate_training_data(is);
-      else if (token == "generate_training_data_nonpv") Tools::generate_training_data_nonpv(is);
-      else if (token == "generate_puzzles") Tools::generate_puzzles(is);
-      else if (token == "convert") Tools::convert(is);
-      else if (token == "validate_training_data") Tools::validate_training_data(is);
-      else if (token == "convert_bin") Tools::convert_bin(is);
-      else if (token == "convert_plain") Tools::convert_plain(is);
-      else if (token == "convert_epd") Tools::convert_epd(is);
-      else if (token == "convert_bin_from_pgn_extract") Tools::convert_bin_from_pgn_extract(is);
-      else if (token == "transform") Tools::transform(is);
-      else if (token == "gather_statistics") Tools::Stats::gather_statistics(is);
+            is.seekg(0);
+            position(pos, is, states);
+        }
+        else if (token == "generate_training_data")
+            Tools::generate_training_data(is);
+        else if (token == "generate_training_data_nonpv")
+            Tools::generate_training_data_nonpv(is);
+        else if (token == "generate_puzzles")
+            Tools::generate_puzzles(is);
+        else if (token == "convert")
+            Tools::convert(is);
+        else if (token == "validate_training_data")
+            Tools::validate_training_data(is);
+        else if (token == "convert_bin")
+            Tools::convert_bin(is);
+        else if (token == "convert_plain")
+            Tools::convert_plain(is);
+        else if (token == "convert_epd")
+            Tools::convert_epd(is);
+        else if (token == "convert_bin_from_pgn_extract")
+            Tools::convert_bin_from_pgn_extract(is);
+        else if (token == "transform")
+            Tools::transform(is);
+        else if (token == "gather_statistics")
+            Tools::Stats::gather_statistics(is);
 
-      // Command to call qsearch(),search() directly for testing
-      else if (token == "qsearch") qsearch_cmd(pos);
-      else if (token == "search_mcts") search_mcts_cmd(pos, is);
-      else if (token == "search") search_cmd(pos, is);
-      else if (token == "tasktest")
-      {
-        Threads.execute_with_workers([](auto& th) {
-          std::cout << th.id() << '\n';
-        });
-      }
-      else if (!token.empty() && token[0] != '#')
-          sync_cout << "Unknown command: " << cmd << sync_endl;
+        // Command to call qsearch(),search() directly for testing
+        else if (token == "qsearch")
+            qsearch_cmd(pos);
+        else if (token == "search_mcts")
+            search_mcts_cmd(pos, is);
+        else if (token == "search")
+            search_cmd(pos, is);
+        else if (token == "tasktest")
+        {
+            Threads.execute_with_workers([](auto& th) { std::cout << th.id() << '\n'; });
+        }
+        else if (!token.empty() && token[0] != '#')
+            sync_cout << "Unknown command: " << cmd << sync_endl;
 
-  } while (token != "quit" && argc == 1); // Command line args are one-shot
+    } while (token != "quit" && argc == 1);  // Command line args are one-shot
 }
 
 
@@ -617,27 +680,30 @@ void UCI::loop(int argc, char* argv[]) {
 
 string UCI::value(Value v) {
 
-  assert(-VALUE_INFINITE < v && v < VALUE_INFINITE);
+    assert(-VALUE_INFINITE < v && v < VALUE_INFINITE);
 
-  stringstream ss;
+    stringstream ss;
 
-  if (CurrentProtocol == XBOARD)
-  {
+    if (CurrentProtocol == XBOARD)
+    {
+        if (abs(v) < VALUE_MATE_IN_MAX_PLY)
+            ss << v * 100 / PawnValueEg;
+        else
+            ss << (v > 0 ? XBOARD_VALUE_MATE + VALUE_MATE - v + 1
+                         : -XBOARD_VALUE_MATE - VALUE_MATE - v - 1)
+                    / 2;
+    }
+    else
+
       if (abs(v) < VALUE_MATE_IN_MAX_PLY)
-          ss << v * 100 / PawnValueEg;
-      else
-          ss << (v > 0 ? XBOARD_VALUE_MATE + VALUE_MATE - v + 1 : -XBOARD_VALUE_MATE - VALUE_MATE - v - 1) / 2;
-  } else
+        ss << (CurrentProtocol == UCCI ? "" : "cp ") << v * 100 / PawnValueEg;
+    else if (CurrentProtocol == USI)
+        // In USI, mate distance is given in ply
+        ss << "mate " << (v > 0 ? VALUE_MATE - v : -VALUE_MATE - v);
+    else
+        ss << "mate " << (v > 0 ? VALUE_MATE - v + 1 : -VALUE_MATE - v - 1) / 2;
 
-  if (abs(v) < VALUE_MATE_IN_MAX_PLY)
-      ss << (CurrentProtocol == UCCI ? "" : "cp ") << v * 100 / PawnValueEg;
-  else if (CurrentProtocol == USI)
-      // In USI, mate distance is given in ply
-      ss << "mate " << (v > 0 ? VALUE_MATE - v : -VALUE_MATE - v);
-  else
-      ss << "mate " << (v > 0 ? VALUE_MATE - v + 1 : -VALUE_MATE - v - 1) / 2;
-
-  return ss.str();
+    return ss.str();
 }
 
 
@@ -646,14 +712,14 @@ string UCI::value(Value v) {
 
 string UCI::wdl(Value v, int ply) {
 
-  stringstream ss;
+    stringstream ss;
 
-  int wdl_w = win_rate_model( v, ply);
-  int wdl_l = win_rate_model(-v, ply);
-  int wdl_d = 1000 - wdl_w - wdl_l;
-  ss << " wdl " << wdl_w << " " << wdl_d << " " << wdl_l;
+    int wdl_w = win_rate_model(v, ply);
+    int wdl_l = win_rate_model(-v, ply);
+    int wdl_d = 1000 - wdl_w - wdl_l;
+    ss << " wdl " << wdl_w << " " << wdl_d << " " << wdl_l;
 
-  return ss.str();
+    return ss.str();
 }
 
 
@@ -661,32 +727,36 @@ string UCI::wdl(Value v, int ply) {
 
 std::string UCI::square(const Position& pos, Square s) {
 #ifdef LARGEBOARDS
-  if (CurrentProtocol == USI)
-      return rank_of(s) < RANK_10 ? std::string{ char('1' + pos.max_file() - file_of(s)), char('a' + pos.max_rank() - rank_of(s)) }
-                                  : std::string{ char('0' + (pos.max_file() - file_of(s) + 1) / 10),
-                                                 char('0' + (pos.max_file() - file_of(s) + 1) % 10),
-                                                 char('a' + pos.max_rank() - rank_of(s)) };
-  else if (pos.max_rank() == RANK_10 && CurrentProtocol != UCI_GENERAL)
-      return std::string{ char('a' + file_of(s)), char('0' + rank_of(s)) };
-  else
-      return rank_of(s) < RANK_10 ? std::string{ char('a' + file_of(s)), char('1' + (rank_of(s) % 10)) }
-                                  : std::string{ char('a' + file_of(s)), char('0' + ((rank_of(s) + 1) / 10)),
-                                                 char('0' + ((rank_of(s) + 1) % 10)) };
+    if (CurrentProtocol == USI)
+        return rank_of(s) < RANK_10
+               ? std::string{char('1' + pos.max_file() - file_of(s)),
+                             char('a' + pos.max_rank() - rank_of(s))}
+               : std::string{char('0' + (pos.max_file() - file_of(s) + 1) / 10),
+                             char('0' + (pos.max_file() - file_of(s) + 1) % 10),
+                             char('a' + pos.max_rank() - rank_of(s))};
+    else if (pos.max_rank() == RANK_10 && CurrentProtocol != UCI_GENERAL)
+        return std::string{char('a' + file_of(s)), char('0' + rank_of(s))};
+    else
+        return rank_of(s) < RANK_10
+               ? std::string{char('a' + file_of(s)), char('1' + (rank_of(s) % 10))}
+               : std::string{char('a' + file_of(s)), char('0' + ((rank_of(s) + 1) / 10)),
+                             char('0' + ((rank_of(s) + 1) % 10))};
 #else
-  return CurrentProtocol == USI ? std::string{ char('1' + pos.max_file() - file_of(s)), char('a' + pos.max_rank() - rank_of(s)) }
-                                : std::string{ char('a' + file_of(s)), char('1' + rank_of(s)) };
+    return CurrentProtocol == USI ? std::string{char('1' + pos.max_file() - file_of(s)),
+                                                char('a' + pos.max_rank() - rank_of(s))}
+                                  : std::string{char('a' + file_of(s)), char('1' + rank_of(s))};
 #endif
 }
 
 /// UCI::dropped_piece() generates a piece label string from a Move.
 
 string UCI::dropped_piece(const Position& pos, Move m) {
-  assert(type_of(m) == DROP);
-  if (dropped_piece_type(m) == pos.promoted_piece_type(in_hand_piece_type(m)))
-      // Dropping as promoted piece
-      return std::string{'+', pos.piece_to_char()[in_hand_piece_type(m)]};
-  else
-      return std::string{pos.piece_to_char()[dropped_piece_type(m)]};
+    assert(type_of(m) == DROP);
+    if (dropped_piece_type(m) == pos.promoted_piece_type(in_hand_piece_type(m)))
+        // Dropping as promoted piece
+        return std::string{'+', pos.piece_to_char()[in_hand_piece_type(m)]};
+    else
+        return std::string{pos.piece_to_char()[dropped_piece_type(m)]};
 }
 
 
@@ -697,53 +767,56 @@ string UCI::dropped_piece(const Position& pos, Move m) {
 
 string UCI::move(const Position& pos, Move m) {
 
-  Square from = from_sq(m);
-  Square to = to_sq(m);
+    Square from = from_sq(m);
+    Square to   = to_sq(m);
 
-  if (m == MOVE_NONE)
-      return CurrentProtocol == USI ? "resign" : "(none)";
+    if (m == MOVE_NONE)
+        return CurrentProtocol == USI ? "resign" : "(none)";
 
-  if (m == MOVE_NULL)
-      return "0000";
+    if (m == MOVE_NULL)
+        return "0000";
 
-  if (is_pass(m) && CurrentProtocol == XBOARD)
-      return "@@@@";
+    if (is_pass(m) && CurrentProtocol == XBOARD)
+        return "@@@@";
 
-  if (is_gating(m) && gating_square(m) == to)
-      from = to_sq(m), to = from_sq(m);
-  else if (type_of(m) == CASTLING && !pos.is_chess960())
-  {
-      to = make_square(to > from ? pos.castling_kingside_file() : pos.castling_queenside_file(), rank_of(from));
-      // If the castling move is ambiguous with a normal king move, switch to 960 notation
-      if (pos.pseudo_legal(make_move(from, to)))
-          to = to_sq(m);
-  }
+    if (is_gating(m) && gating_square(m) == to)
+        from = to_sq(m), to = from_sq(m);
+    else if (type_of(m) == CASTLING && !pos.is_chess960())
+    {
+        to = make_square(to > from ? pos.castling_kingside_file() : pos.castling_queenside_file(),
+                         rank_of(from));
+        // If the castling move is ambiguous with a normal king move, switch to 960 notation
+        if (pos.pseudo_legal(make_move(from, to)))
+            to = to_sq(m);
+    }
 
-  string move = (type_of(m) == DROP ? UCI::dropped_piece(pos, m) + (CurrentProtocol == USI ? '*' : '@')
-                                    : UCI::square(pos, from)) + UCI::square(pos, to);
+    string move =
+      (type_of(m) == DROP ? UCI::dropped_piece(pos, m) + (CurrentProtocol == USI ? '*' : '@')
+                          : UCI::square(pos, from))
+      + UCI::square(pos, to);
 
-  // Wall square
-  if (pos.walling() && CurrentProtocol == XBOARD)
-      move += "," + UCI::square(pos, to) + UCI::square(pos, gating_square(m));
+    // Wall square
+    if (pos.walling() && CurrentProtocol == XBOARD)
+        move += "," + UCI::square(pos, to) + UCI::square(pos, gating_square(m));
 
-  if (type_of(m) == PROMOTION)
-      move += pos.piece_to_char()[make_piece(BLACK, promotion_type(m))];
-  else if (type_of(m) == PIECE_PROMOTION)
-      move += '+';
-  else if (type_of(m) == PIECE_DEMOTION)
-      move += '-';
-  else if (is_gating(m))
-  {
-      move += pos.piece_to_char()[make_piece(BLACK, gating_type(m))];
-      if (gating_square(m) != from)
-          move += UCI::square(pos, gating_square(m));
-  }
+    if (type_of(m) == PROMOTION)
+        move += pos.piece_to_char()[make_piece(BLACK, promotion_type(m))];
+    else if (type_of(m) == PIECE_PROMOTION)
+        move += '+';
+    else if (type_of(m) == PIECE_DEMOTION)
+        move += '-';
+    else if (is_gating(m))
+    {
+        move += pos.piece_to_char()[make_piece(BLACK, gating_type(m))];
+        if (gating_square(m) != from)
+            move += UCI::square(pos, gating_square(m));
+    }
 
-  // Wall square
-  if (pos.walling() && CurrentProtocol != XBOARD)
-      move += "," + UCI::square(pos, to) + UCI::square(pos, gating_square(m));
+    // Wall square
+    if (pos.walling() && CurrentProtocol != XBOARD)
+        move += "," + UCI::square(pos, to) + UCI::square(pos, gating_square(m));
 
-  return move;
+    return move;
 }
 
 
@@ -752,51 +825,52 @@ string UCI::move(const Position& pos, Move m) {
 
 Move UCI::to_move(const Position& pos, string& str) {
 
-  if (str.length() == 5)
-  {
-      if (str[4] == '=')
-          // shogi moves refraining from promotion might use equals sign
-          str.pop_back();
-      else
-          // Junior could send promotion piece in uppercase
-          str[4] = char(tolower(str[4]));
-  }
+    if (str.length() == 5)
+    {
+        if (str[4] == '=')
+            // shogi moves refraining from promotion might use equals sign
+            str.pop_back();
+        else
+            // Junior could send promotion piece in uppercase
+            str[4] = char(tolower(str[4]));
+    }
 
-  for (const auto& m : MoveList<LEGAL>(pos))
-      if (str == UCI::move(pos, m) || (is_pass(m) && str == UCI::square(pos, from_sq(m)) + UCI::square(pos, to_sq(m))))
-          return m;
+    for (const auto& m : MoveList<LEGAL>(pos))
+        if (str == UCI::move(pos, m)
+            || (is_pass(m) && str == UCI::square(pos, from_sq(m)) + UCI::square(pos, to_sq(m))))
+            return m;
 
-  return MOVE_NONE;
+    return MOVE_NONE;
 }
 
 std::string UCI::option_name(std::string name) {
-  if (CurrentProtocol == UCCI && name == "Hash")
-      return "hashsize";
-  if (CurrentProtocol == USI)
-  {
-      if (name == "Hash" || name == "Ponder" || name == "MultiPV")
-          return "USI_" + name;
-      if (name.substr(0, 4) == "UCI_")
-          name = "USI_" + name.substr(4);
-  }
-  if (CurrentProtocol == UCCI || CurrentProtocol == USI)
-      std::replace(name.begin(), name.end(), ' ', '_');
-  return name;
+    if (CurrentProtocol == UCCI && name == "Hash")
+        return "hashsize";
+    if (CurrentProtocol == USI)
+    {
+        if (name == "Hash" || name == "Ponder" || name == "MultiPV")
+            return "USI_" + name;
+        if (name.substr(0, 4) == "UCI_")
+            name = "USI_" + name.substr(4);
+    }
+    if (CurrentProtocol == UCCI || CurrentProtocol == USI)
+        std::replace(name.begin(), name.end(), ' ', '_');
+    return name;
 }
 
 bool UCI::is_valid_option(UCI::OptionsMap& options, std::string& name) {
-  for (const auto& it : options)
-  {
-      std::string optionName = option_name(it.first);
-      if (!options.key_comp()(optionName, name) && !options.key_comp()(name, optionName))
-      {
-          name = it.first;
-          return true;
-      }
-  }
-  return false;
+    for (const auto& it : options)
+    {
+        std::string optionName = option_name(it.first);
+        if (!options.key_comp()(optionName, name) && !options.key_comp()(name, optionName))
+        {
+            name = it.first;
+            return true;
+        }
+    }
+    return false;
 }
 
-Protocol CurrentProtocol = UCI_GENERAL; // Global object
+Protocol CurrentProtocol = UCI_GENERAL;  // Global object
 
-} // namespace Stockfish
+}  // namespace Stockfish
