@@ -6,9 +6,10 @@
 #include "position.h"
 #include "tt.h"
 
-#include "nnue/evaluate_nnue.h"
-
 #include "syzygy/tbprobe.h"
+#include "sfen_packer.h"
+#include "tools_common.h"
+#include "tools_search.h"
 
 #include <sstream>
 #include <fstream>
@@ -67,8 +68,8 @@ namespace Stockfish::Tools
         uint64_t filtered_size_fen = 0;
         uint64_t filtered_size_move = 0;
         uint64_t filtered_size_ply = 0;
-        auto th = Threads.main();
-        auto& tpos = th->rootPos;
+        auto th = main_search_thread();
+        auto& tpos = th.root_pos();
         // convert plain rag to packed sfenvalue for Yaneura king
         fs.open(output_file_name, ios::app | ios::binary);
         StateListPtr states;
@@ -96,24 +97,24 @@ namespace Stockfish::Tools
                 if (token == "fen") {
                     states = StateListPtr(new std::deque<StateInfo>(1)); // Drop old and create a new one
                     std::string input_fen = line.substr(4);
-                    tpos.set(v, input_fen, false, &states->back(), Threads.main());
+                    tpos.set(v, input_fen, false, &states->back(), &th.worker());
                     if (check_invalid_fen && !fen_is_ok(tpos, input_fen)) {
                         ignore_flag_fen = true;
                         filtered_size_fen++;
                     }
                     else {
-                        tpos.sfen_pack(p.sfen);
+                        p.sfen = sfen_pack(tpos);
                     }
                 }
                 else if (token == "move") {
                     ss >> value;
                     Move move = UCI::to_move(tpos, value);
-                    if (check_illegal_move && move == MOVE_NONE) {
+                    if (check_illegal_move && move == Move::none()) {
                         ignore_flag_move = true;
                         filtered_size_move++;
                     }
                     else {
-                        p.move = move;
+                        p.move = std::uint16_t(move.raw());
                     }
                 }
                 else if (token == "score") {
@@ -264,8 +265,8 @@ namespace Stockfish::Tools
         std::cout << "pgn_eval_side_to_move=" << pgn_eval_side_to_move << std::endl;
         std::cout << "convert_no_eval_fens_as_score_zero=" << convert_no_eval_fens_as_score_zero << std::endl;
 
-        auto th = Threads.main();
-        auto& pos = th->rootPos;
+        auto th = main_search_thread();
+        auto& pos = th.root_pos();
 
         std::fstream ofs;
         ofs.open(output_file_name, ios::out | ios::binary);
@@ -335,8 +336,8 @@ namespace Stockfish::Tools
                                     fen_found = true;
 
                                     StateInfo si;
-                                    pos.set(pos.variant(), str_fen, false, &si, th);
-                                    pos.sfen_pack(psv.sfen);
+                                    pos.set(pos.variant(), str_fen, false, &si, &th.worker());
+                                    psv.sfen = sfen_pack(pos);
                                 }
 
 #if defined(DEBUG_CONVERT_BIN_FROM_PGN_EXTRACT)
@@ -364,7 +365,7 @@ namespace Stockfish::Tools
 #if defined(DEBUG_CONVERT_BIN_FROM_PGN_EXTRACT)
                             std::cout << "str_move=" << str_move << std::endl;
 #endif
-                            psv.move = UCI::to_move(pos, str_move);
+                            psv.move = std::uint16_t(UCI::to_move(pos, str_move).raw());
                         }
 
                         // eval
@@ -465,7 +466,7 @@ namespace Stockfish::Tools
         Position tpos;
         std::ofstream ofs;
         ofs.open(output_file_name, ios::app);
-        auto th = Threads.main();
+        auto th = main_search_thread();
         for (auto filename : filenames) {
             std::cout << "convert " << filename << " ... ";
 
@@ -477,7 +478,7 @@ namespace Stockfish::Tools
             {
                 if (fs.read((char*)&p, sizeof(PackedSfenValue))) {
                     StateInfo si;
-                    tpos.set_from_packed_sfen(p.sfen, &si, th);
+                    set_from_packed_sfen(tpos, p.sfen, &si, &th.worker());
 
                     // write as plain text
                     ofs << "fen " << tpos.fen() << std::endl;
@@ -505,7 +506,7 @@ namespace Stockfish::Tools
         Position tpos;
         std::ofstream ofs;
         ofs.open(output_file_name, ios::app);
-        auto th = Threads.main();
+        auto th = main_search_thread();
         for (auto filename : filenames) {
             std::cout << "convert " << filename << " ... ";
 
@@ -517,7 +518,7 @@ namespace Stockfish::Tools
             {
                 if (fs.read((char*)&p, sizeof(PackedSfenValue))) {
                     StateInfo si;
-                    tpos.set_from_packed_sfen(p.sfen, &si, th);
+                    set_from_packed_sfen(tpos, p.sfen, &si, &th.worker());
 
                     // write only FEN (EPD format)
                     ofs << tpos.fen() << std::endl;
@@ -611,8 +612,6 @@ namespace Stockfish::Tools
         }
         rebase_files(filenames, base_dir);
 
-        Eval::NNUE::init();
-
         cout << "convert_bin_from_pgn-extract.." << endl;
         convert_bin_from_pgn_extract(
             filenames,
@@ -686,8 +685,6 @@ namespace Stockfish::Tools
         }
         rebase_files(filenames, base_dir);
 
-        Eval::NNUE::init();
-
         cout << "convert_bin.." << endl;
             convert_bin(
                 filenames,
@@ -744,8 +741,6 @@ namespace Stockfish::Tools
         }
         rebase_files(filenames, base_dir);
 
-        Eval::NNUE::init();
-
         cout << "convert_plain.." << endl;
         convert_plain(filenames, output_file_name);
     }
@@ -789,8 +784,6 @@ namespace Stockfish::Tools
             append_files_from_dir(filenames, base_dir, target_dir);
         }
         rebase_files(filenames, base_dir);
-
-        Eval::NNUE::init();
 
         cout << "convert_epd.." << endl;
         convert_epd(filenames, output_file_name);

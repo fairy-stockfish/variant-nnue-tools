@@ -1,6 +1,8 @@
 ﻿#include "sfen_packer.h"
 
+#include "sfen_packer.h"
 #include "packed_sfen.h"
+#include "tools_common.h"
 
 #include "misc.h"
 #include "position.h"
@@ -173,6 +175,8 @@ namespace Stockfish::Tools {
     // Pack sfen and store in data[64].
     void SfenPacker::pack(const Position& pos)
     {
+        const PieceType nnueKing = nnue_king(pos.variant());
+
         memset(data, 0, DATA_SIZE / 8 /* 512bit */);
         stream.set_data(data);
 
@@ -183,7 +187,7 @@ namespace Stockfish::Tools {
         // 7-bit positions for leading and trailing balls
         // White king and black king, 6 bits for each.
         for(auto c: Colors)
-            stream.write_n_bit(pos.nnue_king() ? to_variant_square(pos.king_square(c), pos) : (pos.max_file() + 1) * (pos.max_rank() + 1), 7);
+            stream.write_n_bit(nnueKing ? to_variant_square(lsb(pos.pieces(c, nnueKing)), pos) : (pos.max_file() + 1) * (pos.max_rank() + 1), 7);
 
         // Write the pieces on the board other than the kings.
         for (Rank r = pos.max_rank(); r >= RANK_1; --r)
@@ -191,7 +195,7 @@ namespace Stockfish::Tools {
             for (File f = FILE_A; f <= pos.max_file(); ++f)
             {
                 Piece pc = pos.piece_on(make_square(f, r));
-                if (pos.nnue_king() && type_of(pc) == pos.nnue_king())
+                if (nnueKing && type_of(pc) == nnueKing)
                     continue;
                 write_board_piece_to_stream(pos, pc);
             }
@@ -238,7 +242,7 @@ namespace Stockfish::Tools {
     void SfenPacker::write_board_piece_to_stream(const Position& pos, Piece pc)
     {
         // piece type
-        PieceType pr = PieceType(pc == NO_PIECE ? NO_PIECE_TYPE : pos.variant()->pieceIndex[type_of(pc)] + 1);
+        PieceType pr = PieceType(pc == NO_PIECE ? NO_PIECE_TYPE : piece_index(pos.variant(), type_of(pc)) + 1);
         auto c = huffman_table[pr];
         stream.write_n_bit(c.code, c.bits);
 
@@ -276,14 +280,14 @@ namespace Stockfish::Tools {
         for(PieceSet ps = pos.piece_types(); ps;)
         {
             PieceType pt = pop_lsb(ps);
-            if (pos.variant()->pieceIndex[pt] + 1 == pr)
+            if (piece_index(pos.variant(), pt) + 1 == pr)
                 return make_piece(c, pt);
         }
         assert(false);
         return NO_PIECE;
     }
 
-    int set_from_packed_sfen(Position& pos, const PackedSfen& sfen, StateInfo* si, Thread* th)
+    int set_from_packed_sfen(Position& pos, const PackedSfen& sfen, StateInfo* si, Search::Worker* th)
     {
         SfenPacker packer;
         auto& stream = packer.stream;
@@ -292,12 +296,12 @@ namespace Stockfish::Tools {
         // const_cast which is not safe in the long run.
         stream.set_data(const_cast<uint8_t*>(reinterpret_cast<const uint8_t*>(&sfen)));
 
-        pos.clear();
-        std::memset(si, 0, sizeof(StateInfo));
-        si->accumulator.computed[WHITE] = false;
-        si->accumulator.computed[BLACK] = false;
+        std::memset(static_cast<void*>(&pos), 0, sizeof(Position));
+        std::memset(static_cast<void*>(si), 0, sizeof(StateInfo));
         pos.st = si;
         pos.var = variants.find(Options["UCI_Variant"])->second;
+
+        const PieceType nnueKing = nnue_king(pos.var);
 
         // Active color
         pos.sideToMove = (Color)stream.read_one_bit();
@@ -306,8 +310,8 @@ namespace Stockfish::Tools {
         for (auto c : Colors)
         {
             Square king_sq = from_variant_square(Square(stream.read_n_bit(7)), pos);
-            if (pos.nnue_king())
-                pos.board[king_sq] = make_piece(c, pos.nnue_king());
+            if (nnueKing)
+                pos.board[king_sq] = make_piece(c, nnueKing);
         }
 
         // Piece placement
@@ -319,7 +323,7 @@ namespace Stockfish::Tools {
 
                 // it seems there are already balls
                 Piece pc;
-                if (pos.nnue_king() && type_of(pos.board[sq]) == pos.nnue_king())
+                if (nnueKing && type_of(pos.board[sq]) == nnueKing)
                 {
                     pc = pos.board[sq];
                     // put_piece() will catch ASSERT unless you remove it all.
@@ -424,14 +428,14 @@ namespace Stockfish::Tools {
 
         pos.chess960 = false;
         pos.thisThread = th;
-        pos.set_state(pos.st);
+        pos.set_state();
 
         assert(pos.pos_is_ok());
 
         return 0;
     }
 
-    PackedSfen sfen_pack(Position& pos)
+    PackedSfen sfen_pack(const Position& pos)
     {
         PackedSfen sfen;
 

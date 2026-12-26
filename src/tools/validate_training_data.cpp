@@ -6,9 +6,9 @@
 #include "position.h"
 #include "tt.h"
 
-#include "nnue/evaluate_nnue.h"
-
 #include "syzygy/tbprobe.h"
+#include "tools_common.h"
+#include "tools_search.h"
 
 #include <sstream>
 #include <fstream>

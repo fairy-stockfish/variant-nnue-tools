@@ -2,6 +2,7 @@
 #include "sfen_stream.h"
 
 #include "misc.h"
+#include "tools_common.h"
 
 #include "syzygy/tbprobe.h"
 

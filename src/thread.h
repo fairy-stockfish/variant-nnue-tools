@@ -1,6 +1,6 @@
 /*
   Stockfish, a UCI chess playing engine derived from Glaurung 2.1
-  Copyright (C) 2004-2022 The Stockfish developers (see AUTHORS file)
+  Copyright (C) 2004-2026 The Stockfish developers (see AUTHORS file)
 
   Stockfish is free software: you can redistribute it and/or modify
   it under the terms of the GNU General Public License as published by
@@ -21,200 +21,165 @@
 
 #include <atomic>
 #include <condition_variable>
-#include <mutex>
-#include <thread>
-#include <vector>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
+#include <memory>
+#include <mutex>
+#include <vector>
 
-#include "material.h"
-#include "movepick.h"
-#include "pawns.h"
+#include "memory.h"
+#include "numa.h"
 #include "position.h"
 #include "search.h"
-#include "thread_win32_osx.h"
+#include "thread_native.h"
 
 namespace Stockfish {
 
-/// Thread class keeps together all the thread-related stuff. We use
-/// per-thread pawn and material hash tables so that once we get a
-/// pointer to an entry its life time is unlimited and we don't have
-/// to care about someone changing the entry under our feet.
+namespace UCI {
+struct OptionsMap;
+}
+using UCI::OptionsMap;
+using Value = int;
 
-namespace Detail {
+// Sometimes we don't want to actually bind the threads, but the recipient still
+// needs to think it runs on *some* NUMA node, such that it can access structures
+// that rely on NUMA node knowledge. This class encapsulates this optional process
+// such that the recipient does not need to know whether the binding happened or not.
+class OptionalThreadToNumaNodeBinder {
+   public:
+    OptionalThreadToNumaNodeBinder(NumaIndex n) :
+        numaConfig(nullptr),
+        numaId(n) {}
 
-template<typename T>
-struct TypeIdentity {
-    using Type = T;
+    OptionalThreadToNumaNodeBinder(const NumaConfig& cfg, NumaIndex n) :
+        numaConfig(&cfg),
+        numaId(n) {}
+
+    NumaReplicatedAccessToken operator()() const {
+        if (numaConfig != nullptr)
+            return numaConfig->bind_current_thread_to_numa_node(numaId);
+        else
+            return NumaReplicatedAccessToken(numaId);
+    }
+
+   private:
+    const NumaConfig* numaConfig;
+    NumaIndex         numaId;
 };
 
-}
-
+// Abstraction of a thread. It contains a pointer to the worker and a native thread.
+// After construction, the native thread is started with idle_loop()
+// waiting for a signal to start searching.
+// When the signal is received, the thread starts searching and when
+// the search is finished, it goes back to idle_loop() waiting for a new signal.
 class Thread {
-
-    std::mutex                   mutex;
-    std::condition_variable      cv;
-    size_t                       idx;
-    bool                         exit = false, searching = true;  // Set before starting std::thread
-    std::function<void(Thread&)> worker;
-    std::function<void(Position&)> on_eval_callback;
-    NativeThread                   stdThread;
-
    public:
-    explicit Thread(size_t);
+    Thread(Search::SharedState&,
+           std::unique_ptr<Search::ISearchManager>,
+           size_t,
+           size_t,
+           size_t,
+           OptionalThreadToNumaNodeBinder);
     virtual ~Thread();
-    virtual void search();
 
-    // The function object to be executed is taken by value to remove
-    // the need for separate lvalue and rvalue overloads.
-    // The worker thread needs to have ownership of the task
-    // to be executed because otherwise there's no way to manage its lifetime.
-    virtual void execute_with_worker(std::function<void(Thread&)> t);
+    void idle_loop();
+    void start_searching();
+    void clear_worker();
+    void ensure_network_replicated();
+    void run_custom_job(std::function<void()> f);
 
-    void   clear();
-    void   idle_loop();
-    void   start_searching();
+
+    // Thread has been slightly altered to allow running custom jobs, so
+    // this name is no longer correct. However, this class (and ThreadPool)
+    // require further work to make them properly generic while maintaining
+    // appropriate specificity regarding search, from the point of view of an
+    // outside user, so renaming of this function is left for whenever that happens.
     void   wait_for_search_finished();
     size_t id() const { return idx; }
 
-    void wait_for_worker_finished();
+    LargePagePtr<Search::Worker> worker;
+    std::function<void()>        jobFunc;
 
-    template<typename FuncT>
-    void set_eval_callback(FuncT&& f) {
-        on_eval_callback = std::forward<FuncT>(f);
-    }
-
-    void clear_eval_callback() { on_eval_callback = nullptr; }
-
-    void on_eval() {
-        if (on_eval_callback)
-            on_eval_callback(rootPos);
-    }
-
-    Pawns::Table          pawnsTable;
-    Material::Table       materialTable;
-    size_t                pvIdx, pvLast;
-    uint64_t              ttHitAverage;
-    int                   selDepth, nmpMinPly;
-    Color                 nmpColor;
-    std::atomic<uint64_t> nodes, tbHits, bestMoveChanges;
-
-    Position              rootPos;
-    StateInfo             rootState;
-    Search::RootMoves     rootMoves;
-    Depth                 rootDepth, completedDepth;
-    CounterMoveHistory    counterMoves;
-    ButterflyHistory      mainHistory;
-    GateHistory           gateHistory;
-    LowPlyHistory         lowPlyHistory;
-    CapturePieceToHistory captureHistory;
-    ContinuationHistory   continuationHistory[2][2];
-    int                   failedHighCnt;
-    bool                  rootInTB;
-    int                   Cardinality;
-    bool                  UseRule50;
-    Depth                 ProbeDepth;
-    Score                 trend;
+   private:
+    std::mutex                mutex;
+    std::condition_variable   cv;
+    size_t                    idx, idxInNuma, totalNuma, nthreads;
+    bool                      exit = false, searching = true;  // Set before starting std::thread
+    NativeThread              stdThread;
+    NumaReplicatedAccessToken numaAccessToken;
 };
 
 
-/// MainThread is a derived class specific for main thread
+// ThreadPool struct handles all the threads-related stuff like init, starting,
+// parking and, most importantly, launching a thread. All the access to threads
+// is done through this class.
+class ThreadPool {
+   public:
+    ThreadPool() {}
 
-struct MainThread: public Thread {
-
-    using Thread::Thread;
-
-    void search() override;
-    void check_time();
-
-    double           previousTimeReduction;
-    Value            bestPreviousScore;
-    Value            iterValue[4];
-    int              callsCnt;
-    bool             stopOnPonderhit;
-    std::atomic_bool ponder;
-    Thread*          bestThread;  // to fetch best move when in XBoard mode
-};
-
-
-/// ThreadPool struct handles all the threads-related stuff like init, starting,
-/// parking and, most importantly, launching a thread. All the access to threads
-/// is done through this class.
-
-struct ThreadPool: public std::vector<Thread*> {
-
-    // Each thread gets its own copy of the `worker` function object.
-    // This means that each worker thread will have exclusive access
-    // to the state of the `worker` function object.
-    void execute_with_workers(const std::function<void(Thread&)>& worker);
-
-    template<typename IndexT, typename FuncT>
-    void for_each_index_with_workers(IndexT                                      begin,
-                                     typename Detail::TypeIdentity<IndexT>::Type end,
-                                     FuncT                                       func) {
-        // This value must outlive the function call.
-        // It's fairly safe if we make it static
-        // because for_each_index_with_workers
-        // is not reentrant nor thread safe.
-        static std::atomic<IndexT> i_atomic;
-        i_atomic.store(begin);
-
-        execute_with_workers([end, func](Thread& th) mutable {
-            for (;;)
-            {
-                const auto i = i_atomic.fetch_add(1);
-                if (i >= end)
-                    break;
-
-                func(th, i);
-            }
-        });
+    // The pool is a global object, so this runs from exit(), possibly on a
+    // search thread (fatal errors) or in a forked child of the bindings, where
+    // the threads cannot be joined. destroy() at the end of main() joins them;
+    // whatever is left here is leaked, as on master.
+    ~ThreadPool() {
+        for (auto& th : threads)
+            (void) th.release();
     }
 
-    template<typename IndexT, typename FuncT>
-    void for_each_index_chunk_with_workers(IndexT                                      begin,
-                                           typename Detail::TypeIdentity<IndexT>::Type end,
-                                           FuncT                                       func) {
-        // This value must outlive the function call.
-        // It's fairly safe if we make it static
-        // because for_each_index_with_workers
-        // is not reentrant nor thread safe.
-        const IndexT size       = end - begin;
-        const IndexT chunk_size = (size + this->size()) / this->size();
+    ThreadPool(const ThreadPool&) = delete;
+    ThreadPool(ThreadPool&&)      = delete;
 
-        execute_with_workers([chunk_size, end, func](Thread& th) mutable {
-            const IndexT thread_id = th.id();
-            const IndexT offset    = chunk_size * thread_id;
-            if (offset >= end)
-                return;
+    ThreadPool& operator=(const ThreadPool&) = delete;
+    ThreadPool& operator=(ThreadPool&&)      = delete;
 
-            const IndexT count = offset + chunk_size > end ? end - offset : chunk_size;
-            func(th, offset, count);
-        });
-    }
+    void   start_thinking(const OptionsMap&, Position&, StateListPtr&, Search::LimitsType);
+    void   run_on_thread(size_t threadId, std::function<void()> f);
+    void   wait_on_thread(size_t threadId);
+    size_t num_threads() const;
+    void   clear();
+    void   ensure_network_replicated();
+    void   destroy();
+    void   set(const NumaConfig& numaConfig,
+               Search::SharedState,
+               const Search::SearchManager::UpdateContext&);
 
-    void start_thinking(Position&, StateListPtr&, const Search::LimitsType&, bool = false);
-    void clear();
-    void set(size_t);
+    Search::SearchManager* main_manager();
+    Thread*                main_thread() const { return threads.front().get(); }
+    uint64_t               nodes_searched() const;
+    uint64_t               tb_hits() const;
+    Thread*                get_best_thread() const;
+    void                   start_searching();
+    void                   wait_for_search_finished() const;
 
-    MainThread* main() const { return static_cast<MainThread*>(front()); }
-    uint64_t    nodes_searched() const { return accumulate(&Thread::nodes); }
-    uint64_t    tb_hits() const { return accumulate(&Thread::tbHits); }
-    Thread*     get_best_thread() const;
-    void        start_searching();
-    void        wait_for_search_finished() const;
-    void        wait_for_workers_finished() const;
+    std::vector<size_t> get_bound_thread_to_numa_node() const;
+    std::vector<size_t> get_bound_thread_count_by_numa_node() const;
+    size_t              numa_nodes() const;
+
 
     std::atomic_bool stop, increaseDepth;
     std::atomic_bool abort, sit;
 
+    auto cbegin() const noexcept { return threads.cbegin(); }
+    auto begin() noexcept { return threads.begin(); }
+    auto end() noexcept { return threads.end(); }
+    auto cend() const noexcept { return threads.cend(); }
+    auto size() const noexcept { return threads.size(); }
+    auto empty() const noexcept { return threads.empty(); }
+
+
+    // Fairy-Stockfish: the XBoard state machine transfers the states back
     StateListPtr setupStates;
 
    private:
-    uint64_t accumulate(std::atomic<uint64_t> Thread::* member) const {
+    std::vector<std::unique_ptr<Thread>> threads;
+    std::vector<NumaIndex>               boundThreadToNumaNode;
+
+    uint64_t accumulate(RelaxedAtomic<uint64_t> Search::Worker::* member) const {
 
         uint64_t sum = 0;
-        for (Thread* th : *this)
-            sum += (th->*member).load(std::memory_order_relaxed);
+        for (auto&& th : threads)
+            sum += (th->worker.get()->*member).load(std::memory_order_relaxed);
         return sum;
     }
 };

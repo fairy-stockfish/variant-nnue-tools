@@ -2,6 +2,7 @@
 #define LEARN_OPENING_BOOK_H
 
 #include "misc.h"
+#include "tools_common.h"
 #include "position.h"
 #include "thread.h"
 

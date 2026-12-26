@@ -1,6 +1,6 @@
 /*
   Stockfish, a UCI chess playing engine derived from Glaurung 2.1
-  Copyright (C) 2004-2022 The Stockfish developers (see AUTHORS file)
+  Copyright (C) 2004-2026 The Stockfish developers (see AUTHORS file)
 
   Stockfish is free software: you can redistribute it and/or modify
   it under the terms of the GNU General Public License as published by
@@ -18,15 +18,20 @@
 
 #include <cstdlib>
 #include <cassert>
+#include <chrono>
 #include <cmath>
-#include <fstream>
+#include <cstdint>
+#include <iterator>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <string>
 
-#include "nnue/evaluate_nnue.h"
-#include "evaluate.h"
+#include "benchmark.h"
+#include "engine.h"
+#include "memory.h"
 #include "movegen.h"
+#include "perft.h"
 #include "position.h"
 #include "search.h"
 #include "thread.h"
@@ -35,31 +40,21 @@
 #include "uci.h"
 #include "xboard.h"
 #include "syzygy/tbprobe.h"
-
-#include "tools/validate_training_data.h"
-#include "tools/training_data_generator.h"
-#include "tools/training_data_generator_nonpv.h"
-#include "tools/puzzle_generator.h"
-#include "tools/convert.h"
-#include "tools/transform.h"
-#include "tools/stats.h"
+#include "tools/hooks.h"  // Tools:
 
 using namespace std;
 
 namespace Stockfish {
 
-extern vector<string> setup_bench(const Position&, istream&);
-
-namespace {
+constexpr auto BenchmarkCommand = "speedtest";
 
 // position() is called when engine receives the "position" UCI command.
 // The function sets up the position described in the given FEN string ("fen")
 // or the starting position ("startpos") and then makes the moves given in the
 // following move list ("moves").
 
-void position(Position& pos, istringstream& is, StateListPtr& states) {
+void UCIEngine::position(istringstream& is) {
 
-    Move   m;
     string token, fen;
 
     is >> token;
@@ -77,50 +72,42 @@ void position(Position& pos, istringstream& is, StateListPtr& states) {
     else
         return;
 
-    states = StateListPtr(new std::deque<StateInfo>(1));  // Drop old and create a new one
-    pos.set(variants.find(Options["UCI_Variant"])->second, fen, Options["UCI_Chess960"],
-            &states->back(), Threads.main(), sfen);
+    std::vector<std::string> moves;
 
-    // Parse move list (if any)
-    while (is >> token && (m = UCI::to_move(pos, token)) != MOVE_NONE)
+    while (is >> token)
+        moves.push_back(token);
+
+    engine->set_position(fen, moves, sfen);
+}
+
+
+// Called when the engine receives the "setoption" UCI command.
+// The function updates the UCI option ("name") to the given value ("value").
+
+static void setoption(istringstream& is) {
+
+    // Options must not be modified while a search is reading them. Stop the search
+    // first, since a non-conforming GUI may send setoption during an infinite search.
+    if (mainEngine)
     {
-        states->emplace_back();
-        pos.do_move(m, states->back());
+        mainEngine->stop();
+        mainEngine->wait_for_search_finished();
     }
-}
-
-// trace_eval() prints the evaluation for the current position, consistent with the UCI
-// options set so far.
-
-void trace_eval(Position& pos) {
-
-    StateListPtr states(new std::deque<StateInfo>(1));
-    Position     p;
-    p.set(pos.variant(), pos.fen(), Options["UCI_Chess960"], &states->back(), Threads.main());
-
-    Eval::NNUE::verify();
-
-    sync_cout << "\n" << Eval::trace(p) << sync_endl;
-}
-
-
-// setoption() is called when engine receives the "setoption" UCI command. The
-// function updates the UCI option ("name") to the given value ("value").
-
-void setoption_from_stream(istringstream& is) {
 
     string token, name, value;
 
-    is >> token;  // Consume "name" token
+    is >> token;  // Consume the "name" token
 
-    if (CurrentProtocol == UCCI)
+    // UCCI omits "name" and "value", but accept the UCI syntax as well,
+    // which is also used internally by bench and speedtest
+    if (CurrentProtocol == UCCI && token != "name")
         name = token;
     else
         // Read option name (can contain spaces)
         while (is >> token && token != "value")
             name += (name.empty() ? "" : " ") + token;
 
-    // Read option value (can contain spaces)
+    // Read the option value (can contain spaces)
     while (is >> token)
         value += (value.empty() ? "" : " ") + token;
 
@@ -134,20 +121,17 @@ void setoption_from_stream(istringstream& is) {
 }
 
 
-// go() is called when engine receives the "go" UCI command. The function sets
-// the thinking time and other parameters from the input string, then starts
-// the search.
+// Called when the engine receives the "go" UCI command. The function sets the
+// thinking time and other parameters from the input string then stars with a search
 
-void go(Position&                pos,
-        istringstream&           is,
-        StateListPtr&            states,
-        const std::vector<Move>& banmoves = {}) {
+void UCIEngine::go(istringstream& is, const std::vector<Move>& banmoves) {
 
+    const Position&    pos = engine->position();
     Search::LimitsType limits;
     string             token;
     bool               ponderMode = false;
 
-    limits.startTime = now();  // As early as possible!
+    limits.startTime = now();  // The search starts as early as possible
 
     limits.banmoves    = banmoves;
     bool isUsi         = CurrentProtocol == USI;
@@ -202,21 +186,30 @@ void go(Position&                pos,
             limits.time[BLACK] += byoyomi;
         }
 
-    Threads.start_thinking(pos, states, limits, ponderMode);
+    if (limits.perft)
+    {
+        engine->perft(limits.perft);
+        return;
+    }
+
+    limits.ponderMode = ponderMode;
+    engine->go(limits);
 }
 
 // bench() is called when engine receives the "bench" command. Firstly
 // a list of UCI commands is setup according to bench parameters, then
 // it is run one by one printing a summary at the end.
 
-void bench(Position& pos, istream& args, StateListPtr& states) {
+void UCIEngine::bench(istream& args) {
+
+    Position& pos = engine->position();
 
     string   token;
     uint64_t num, nodes = 0, cnt = 1;
 
     vector<string> list = setup_bench(pos, args);
     num                 = count_if(list.begin(), list.end(),
-                                   [](string s) { return s.find("go ") == 0 || s.find("eval") == 0; });
+                                   [](const string& s) { return s.find("go ") == 0 || s.find("eval") == 0; });
 
     TimePoint elapsed = now();
 
@@ -230,45 +223,225 @@ void bench(Position& pos, istream& args, StateListPtr& states) {
             cerr << "\nPosition: " << cnt++ << '/' << num << " (" << pos.fen() << ")" << endl;
             if (token == "go")
             {
-                go(pos, is, states);
-                Threads.main()->wait_for_search_finished();
-                nodes += Threads.nodes_searched();
+                // Perft runs without the search threads, so its nodes are not
+                // counted by them
+                if (cmd.find("go perft ") == 0)
+                {
+                    Depth depth;
+                    is >> token >> depth;
+                    nodes += engine->perft(depth);
+                }
+                else
+                {
+                    go(is);
+                    engine->wait_for_search_finished();
+                    nodes += Threads.nodes_searched();
+                }
             }
             else
-                trace_eval(pos);
+                engine->trace_eval();
         }
         else if (token == "setoption")
-            setoption_from_stream(is);
+            setoption(is);
         else if (token == "position")
-            position(pos, is, states);
+            position(is);
         else if (token == "ucinewgame")
         {
-            Search::clear();
+            engine->search_clear();
             elapsed = now();
-        }  // Search::clear() may take some while
+        }  // Search::clear() may take a while
     }
 
     elapsed = now() - elapsed + 1;  // Ensure positivity to avoid a 'divide by zero'
 
-    dbg_print();  // Just before exiting
+    dbg_print();
 
     cerr << "\n==========================="
          << "\nTotal time (ms) : " << elapsed << "\nNodes searched  : " << nodes
          << "\nNodes/second    : " << 1000 * nodes / elapsed << endl;
 }
 
-}  // namespace
+// Runs the "speedtest" command: a fixed set of chess games is searched with time
+// limits, all threads and a large hash table to measure the speed in a realistic way.
+void UCIEngine::benchmark(std::istream& args) {
+    // Probably not very important for a test this long, but include for completeness and sanity.
+    static constexpr int NUM_WARMUP_POSITIONS = 3;
 
-void UCI::setoption(const std::string& name, const std::string& value) {
-    if (Options.count(name))
-        Options[name] = value;
-    else
-        sync_cout << "No such option: " << name << sync_endl;
+    std::string token;
+    uint64_t    cnt = 1;
+
+    engine->set_on_update_full([](const auto&) {});
+    engine->set_on_iter([](const auto&) {});
+    engine->set_on_update_no_moves([](const auto&) {});
+    engine->set_on_bestmove([](const auto&, const auto&) {});
+    engine->set_on_verify_networks([](const auto&) {});
+
+    const std::string previousVariant  = Options["UCI_Variant"];
+    const bool        previousChess960 = Options["UCI_Chess960"];
+
+    BenchmarkSetup setup = setup_benchmark(args);
+
+    const auto numGoCommands = count_if(setup.commands.begin(), setup.commands.end(),
+                                        [](const std::string& c) { return c.find("go ") == 0; });
+
+    // Set options once at the start. The positions are chess positions.
+    auto ss = std::istringstream("name Threads value " + std::to_string(setup.threads));
+    setoption(ss);
+    ss = std::istringstream("name Hash value " + std::to_string(setup.ttSize));
+    setoption(ss);
+    ss = std::istringstream("name UCI_Variant value chess");
+    setoption(ss);
+    ss = std::istringstream("name UCI_Chess960 value false");
+    setoption(ss);
+
+    // Warmup
+    for (const auto& cmd : setup.commands)
+    {
+        std::istringstream is(cmd);
+        is >> token;
+
+        if (token == "go")
+        {
+            // One new line is produced by the search, so omit it here
+            std::cerr << "\rWarmup position " << cnt++ << '/' << NUM_WARMUP_POSITIONS;
+
+            go(is);
+            engine->wait_for_search_finished();
+        }
+        else if (token == "position")
+            position(is);
+        else if (token == "ucinewgame")
+        {
+            engine->search_clear();  // search_clear may take a while
+        }
+
+        if (cnt > NUM_WARMUP_POSITIONS)
+            break;
+    }
+
+    std::cerr << "\n";
+
+    cnt = 1;
+
+    int           numHashfullReadings = 0;
+    constexpr int hashfullAges[]      = {0, 999};  // Only normal hashfull and touched hash.
+    constexpr int hashfullAgeCount    = std::size(hashfullAges);
+    int           totalHashfull[hashfullAgeCount] = {0};
+    int           maxHashfull[hashfullAgeCount]   = {0};
+
+    auto updateHashfullReadings = [&]() {
+        numHashfullReadings += 1;
+
+        for (int i = 0; i < hashfullAgeCount; ++i)
+        {
+            const int hashfull = engine->get_hashfull(hashfullAges[i]);
+            maxHashfull[i]     = std::max(maxHashfull[i], hashfull);
+            totalHashfull[i] += hashfull;
+        }
+    };
+
+    engine->search_clear();  // search_clear may take a while
+
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point elapsed;
+    Clock::duration   totalTime(0);
+
+    uint64_t nodes = 0, nodesSearched = 0;
+
+    engine->set_on_update_full([&](const Search::InfoFull& i) { nodesSearched = i.nodes; });
+
+    engine->set_on_start([&elapsed, &nodesSearched]() {
+        elapsed       = Clock::now();
+        nodesSearched = 0;
+    });
+
+    engine->set_on_bestmove(
+      [&totalTime, &elapsed, &nodes, &nodesSearched](const auto&, const auto&) {
+          totalTime += Clock::now() - elapsed;
+          nodes += nodesSearched;
+      });
+
+    for (const auto& cmd : setup.commands)
+    {
+        std::istringstream is(cmd);
+        is >> token;
+
+        if (token == "go")
+        {
+            // One new line is produced by the search, so omit it here
+            std::cerr << "\rPosition " << cnt++ << '/' << numGoCommands;
+
+            go(is);
+            engine->wait_for_search_finished();
+
+            updateHashfullReadings();
+        }
+        else if (token == "position")
+            position(is);
+        else if (token == "ucinewgame")
+        {
+            engine->search_clear();  // search_clear may take a while
+        }
+    }
+
+    // Ensure positivity to avoid a 'divide by zero'
+    const auto totalTimeMs = std::max<int64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(totalTime).count(), 1LL);
+
+    dbg_print();
+
+    std::cerr << "\n";
+
+    static_assert(
+      std::size(hashfullAges) == 2 && hashfullAges[0] == 0 && hashfullAges[1] == 999,
+      "Hardcoded for display. Would complicate the code needlessly in the current state.");
+
+    std::string threadBinding = engine->thread_binding_information_as_string();
+    if (threadBinding.empty())
+        threadBinding = "none";
+
+    // clang-format off
+
+    std::cerr << "==========================="
+              << "\nVersion                    : "
+              << engine_info(false, true)
+              // "\nCompiled by                : "
+              << compiler_info()
+              << "Large pages                : " << (has_large_pages() ? "yes" : "no")
+              << "\nUser invocation            : " << BenchmarkCommand << " "
+              << setup.originalInvocation << "\nFilled invocation          : " << BenchmarkCommand
+              << " " << setup.filledInvocation
+              << "\nAvailable processors       : " << engine->get_numa_config_as_string()
+              << "\nThread count               : " << setup.threads
+              << "\nThread binding             : " << threadBinding
+              << "\nTT size [MiB]              : " << setup.ttSize
+              << "\nHash max, avg [per mille]  : "
+              << "\n    single search          : " << maxHashfull[0] << ", "
+              << totalHashfull[0] / numHashfullReadings
+              << "\n    single game            : " << maxHashfull[1] << ", "
+              << totalHashfull[1] / numHashfullReadings
+              << "\nTotal nodes searched       : " << nodes
+              << "\nTotal search time [s]      : " << totalTimeMs / 1000.0
+              << "\nNodes/second               : " << 1000 * nodes / totalTimeMs << std::endl;
+
+    // clang-format on
+
+    // Restore the variant and leave its start position, since the benchmark
+    // positions are chess positions
+    ss = std::istringstream("name UCI_Variant value " + previousVariant);
+    setoption(ss);
+    ss = std::istringstream(std::string("name UCI_Chess960 value ")
+                            + (previousChess960 ? "true" : "false"));
+    setoption(ss);
+    ss = std::istringstream("startpos");
+    position(ss);
+
+    init_search_update_listeners();
 }
 
-// The win rate model returns the probability (per mille) of winning given an eval
-// and a game-ply. The model fits rather accurately the LTC fishtest statistics.
-int win_rate_model(Value v, int ply) {
+// The win rate model returns the probability of winning (in per mille units) given an
+// eval and a game ply. It fits the LTC fishtest statistics rather accurately.
+static int win_rate_model(Value v, int ply) {
 
     // The model captures only up to 240 plies, so limit input (and rescale)
     double m = std::min(240, ply) / 64.0;
@@ -276,84 +449,22 @@ int win_rate_model(Value v, int ply) {
     // Coefficients of a 3rd order polynomial fit based on fishtest data
     // for two parameters needed to transform eval to the argument of a
     // logistic function.
-    double as[] = {-8.24404295, 64.23892342, -95.73056462, 153.86478679};
-    double bs[] = {-3.37154371, 28.44489198, -56.67657741, 72.05858751};
+    double as[] = {-1.17202460e-01, 5.94729104e-01, 1.12065546e+01, 1.22606222e+02};
+    double bs[] = {-1.79066759, 11.30759193, -17.43677612, 36.47147479};
     double a    = (((as[0] * m + as[1]) * m + as[2]) * m) + as[3];
     double b    = (((bs[0] * m + bs[1]) * m + bs[2]) * m) + bs[3];
 
     // Transform eval to centipawns with limited range
-    double x = std::clamp(double(100 * v) / PawnValueEg, -1000.0, 1000.0);
+    double x = std::clamp(double(100 * v) / PawnValueEg, -2000.0, 2000.0);
 
     // Return win rate in per mille (rounded to nearest)
     return int(0.5 + 1000 / (1 + std::exp((a - x) / b)));
 }
 
-// --------------------
-// Call qsearch(),search() directly for testing
-// --------------------
-
-void qsearch_cmd(Position& pos) {
-    cout << "qsearch : ";
-    auto pv = Search::qsearch(pos);
-    cout << "Value = " << pv.first << " , " << UCI::value(pv.first) << " , PV = ";
-    for (auto m : pv.second)
-        cout << UCI::move(pos, m) << " ";
-    cout << endl;
-}
-
-void search_cmd(Position& pos, istringstream& is) {
-    string token;
-    int    depth    = 1;
-    int    multi_pv = (int) Options["MultiPV"];
-    while (is >> token)
-    {
-        if (token == "depth")
-            is >> depth;
-        if (token == "multipv")
-            is >> multi_pv;
-    }
-
-    cout << "search depth = " << depth << " , multi_pv = " << multi_pv << " : ";
-    auto pv = Search::search(pos, depth, multi_pv);
-    cout << "Value = " << pv.first << " , " << UCI::value(pv.first) << " , PV = ";
-    for (auto m : pv.second)
-        cout << UCI::move(pos, m) << " ";
-    cout << endl;
-}
-
-void search_mcts_cmd(Position& pos, istringstream& is) {
-    string token;
-    int    nodes             = 1000;
-    int    leafDepth         = 3;
-    float  explorationFactor = 0.25f;
-    while (is >> token)
-    {
-        if (token == "nodes")
-            is >> nodes;
-        if (token == "leaf_depth")
-            is >> leafDepth;
-        if (token == "exploration_factor")
-            is >> explorationFactor;
-    }
-
-    cout << "search nodes = " << nodes << " , leaf_depth = " << leafDepth << " :\n";
-    auto continuations =
-      Search::MCTS::search_mcts_multipv(pos, nodes, leafDepth, explorationFactor);
-    for (auto&& [numVisits, value, actionValue, pv] : continuations)
-    {
-        cout << "NumVisits = " << numVisits << " , Value = " << UCI::value(value)
-             << " , ActionValue = " << actionValue << " , PV = ";
-        for (auto m : pv)
-            cout << UCI::move(pos, m) << " ";
-        cout << endl;
-    }
-    cout << endl;
-}
-
 // load() is called when engine receives the "load" or "check" command.
 // The function reads variant configuration files.
 
-void load(istringstream& is, bool check = false) {
+static void load(istringstream& is, bool check = false) {
 
     string token;
     std::getline(is >> std::ws, token);
@@ -392,113 +503,42 @@ void load(istringstream& is, bool check = false) {
     }
 }
 
-// write_trainer_config() writes the variant.h and variant.py for the trainer
-void write_trainer_config(istringstream& is) {
-    string variant = Options["UCI_Variant"];
-    string path    = "";
+// Waits for a command from the stdin, parses it, and then calls the appropriate
+// function. It also intercepts an end-of-file (EOF) indication from the stdin to ensure a
+// graceful exit if the GUI dies unexpectedly. When called with some command-line arguments,
+// like running 'bench', the function returns immediately after the command is executed.
+// In addition to the UCI ones, some additional debug commands are also supported.
+void print_numa_config_information(const Engine& engine) {
+    auto cfgStr = engine.get_numa_config_as_string();
+    sync_cout << "info string Available Processors: " << cfgStr << sync_endl;
+}
 
-    is >> variant;
-    ostream* varianth  = &std::cerr;
-    ostream* variantpy = &std::cerr;
-    ofstream out1;
-    ofstream out2;
-    if (std::getline(is >> std::ws, path) && !path.empty())
+void print_thread_binding_information(const Engine& engine) {
+    auto boundThreadsByNode = engine.get_bound_thread_count_by_numa_node();
+    if (!boundThreadsByNode.empty())
     {
-        path.erase(path.find_last_not_of(" \t\n\r\f\v") + 1);
-        out1.open(path + "/variant.h");
-        out2.open(path + "/variant.py");
-        if (out1.is_open())
-            varianth = &out1;
-        if (out2.is_open())
-            variantpy = &out2;
-    }
-
-    const Variant* v = variants.find(variant)->second;
-    std::cerr << "Writing config for variant " + variant << std::endl;
-
-    const int dataSize = (v->maxFile + 1) * (v->maxRank + 1) + v->nnueMaxPieces * 5
-                             + popcount(v->pieceTypes) * 2 * 5 + 50
-                           > 512
-                         ? 1024
-                         : 512;
-
-    if (dataSize > DATA_SIZE)
-        std::cerr << std::endl
-                  << "Warning: Recommended training data size " << dataSize
-                  << " not compatible with current version. "
-                  << "Please recompile with largedata=yes" << std::endl
-                  << std::endl;
-
-    if (out1.is_open())
-        std::cerr << "Writing variant.h to " << path << std::endl;
-    else
-        std::cerr << "---------------- variant.h ---------------------" << std::endl;
-    *varianth << "#define FILES " << v->maxFile + 1 << std::endl
-              << "#define RANKS " << v->maxRank + 1 << std::endl
-              << "#define PIECE_TYPES " << popcount(v->pieceTypes) << std::endl
-              << "#define PIECE_COUNT " << v->nnueMaxPieces << std::endl
-              << "#define POCKETS " << (v->nnueUsePockets ? "true" : "false") << std::endl
-              << "#define KING_SQUARES " << v->nnueKingSquare << std::endl
-              << "#define HAS_KING " << (v->nnueKing != NO_PIECE_TYPE ? 1 : 0) << std::endl
-              << "#define DATA_SIZE " << DATA_SIZE << std::endl;
-
-    if (out1.is_open())
-    {
-        out1.close();
-    }
-
-    if (out2.is_open())
-        std::cerr << "Writing variant.py to " << path << std::endl;
-    else
-        std::cerr << "---------------- variant.py --------------------" << std::endl;
-    *variantpy << "RANKS = " << v->maxRank + 1 << std::endl
-               << "FILES = " << v->maxFile + 1 << std::endl
-               << "SQUARES = RANKS * FILES" << std::endl
-               << "KING_SQUARES = " << v->nnueKingSquare << std::endl
-               << "PIECE_TYPES = " << popcount(v->pieceTypes) << std::endl
-               << "PIECES = 2 * PIECE_TYPES" << std::endl
-               << "USE_POCKETS = " << (v->nnueUsePockets ? "True" : "False") << std::endl
-               << "POCKETS = 2 * FILES if USE_POCKETS else 0" << std::endl
-               << std::endl
-               << "PIECE_VALUES = {" << std::endl;
-    for (PieceSet ps = v->pieceTypes; ps;)
-    {
-        PieceType pt = pop_lsb(ps);
-        if (pt != v->nnueKing)
-            *variantpy << "  " << v->pieceIndex[pt] + 1 << ": " << PieceValue[MG][pt] << ","
-                       << std::endl;
-    }
-    *variantpy << "}" << std::endl;
-
-    if (out2.is_open())
-    {
-        out2.close();
+        sync_cout << "info string NUMA Node Thread Binding: ";
+        bool isFirst = true;
+        for (auto&& [current, total] : boundThreadsByNode)
+        {
+            if (!isFirst)
+                std::cout << ":";
+            std::cout << current << "/" << total;
+            isFirst = false;
+        }
+        std::cout << sync_endl;
     }
 }
 
+void UCIEngine::loop() {
 
-/// UCI::loop() waits for a command from stdin, parses it and calls the appropriate
-/// function. Also intercepts EOF from stdin to ensure gracefully exiting if the
-/// GUI dies unexpectedly. When called with some command line arguments, e.g. to
-/// run 'bench', once the command is executed the function returns immediately.
-/// In addition to the UCI ones, also some additional debug commands are supported.
-
-void UCI::loop(int argc, char* argv[]) {
-
-    Position     pos;
-    string       token, cmd;
-    StateListPtr states(new std::deque<StateInfo>(1));
-
-    assert(variants.find(Options["UCI_Variant"])->second != nullptr);
-    pos.set(variants.find(Options["UCI_Variant"])->second,
-            variants.find(Options["UCI_Variant"])->second->startFen, false, &states->back(),
-            Threads.main());
-
+    Position& pos = engine->position();
+    string    token, cmd;
     for (int i = 1; i < argc; ++i)
         cmd += std::string(argv[i]) + " ";
 
     // XBoard state machine
-    XBoard::stateMachine = new XBoard::StateMachine(pos, states);
+    XBoard::stateMachine = new XBoard::StateMachine(engine->position(), engine->state_list());
     // UCCI banmoves state
     std::vector<Move> banmoves = {};
 
@@ -517,27 +557,34 @@ void UCI::loop(int argc, char* argv[]) {
 
     do
     {
-        if (argc == 1 && !getline(cin, cmd))  // Block here waiting for input or EOF
+        if (argc == 1
+            && !getline(cin, cmd))  // Wait for an input or an end-of-file (EOF) indication
             cmd = "quit";
 
         istringstream is(cmd);
 
-        token.clear();  // Avoid a stale if getline() returns empty or blank line
+        token.clear();  // Avoid a stale if getline() returns nothing or a blank line
         is >> skipws >> token;
 
         if (token == "quit" || token == "stop")
-            Threads.stop = true;
+            engine->stop();
 
-        // The GUI sends 'ponderhit' to tell us the user has played the expected move.
-        // So 'ponderhit' will be sent if we were told to ponder on the same move the
-        // user has played. We should continue searching but switch from pondering to
-        // normal search.
+        // The GUI sends 'ponderhit' to tell that the user has played the expected move.
+        // So, 'ponderhit' is sent if pondering was done on the same move that the user
+        // has played. The search should continue, but should also switch from pondering
+        // to the normal search.
         else if (token == "ponderhit")
-            Threads.main()->ponder = false;  // Switch to normal search
+            engine->set_ponderhit(false);  // Switch to the normal search
 
         else if (token == "uci" || token == "usi" || token == "ucci" || token == "xboard"
                  || token == "ucicyclone")
         {
+            // Changing the default variant reloads the networks, which waits for the
+            // search to finish. Stop it first as for setoption, since a protocol
+            // command during an infinite search or pondering blocked the engine for good.
+            engine->stop();
+            engine->wait_for_search_finished();
+
             CurrentProtocol       = token == "uci"
                                     ? (CurrentProtocol == UCI_CYCLONE ? UCI_CYCLONE : UCI_GENERAL)
                                   : token == "ucicyclone" ? UCI_CYCLONE
@@ -560,12 +607,14 @@ void UCI::loop(int argc, char* argv[]) {
             else
             {
                 std::istringstream ss("startpos");
-                position(pos, ss, states);
+                position(ss);
             }
             if (is_uci_dialect(CurrentProtocol) && token != "ucicyclone")
-                sync_cout << "id name " << engine_info(true) << "\n"
-                          << Options << "\n"
-                          << token << "ok" << sync_endl;
+            {
+                sync_cout << "id name " << engine_info(true) << "\n" << Options << sync_endl;
+
+                sync_cout << token << "ok" << sync_endl;
+            }
             // Allow to enforce protocol at startup
             argc = 1;
         }
@@ -574,30 +623,37 @@ void UCI::loop(int argc, char* argv[]) {
             XBoard::stateMachine->process_command(token, is);
 
         else if (token == "setoption")
-            setoption_from_stream(is);
+            setoption(is);
         // UCCI-specific banmoves command
         else if (token == "banmoves")
             while (is >> token)
                 banmoves.push_back(UCI::to_move(pos, token));
         else if (token == "go")
-            go(pos, is, states, banmoves);
+        {
+            // send info strings after the go command is sent for old GUIs and python-chess
+            print_numa_config_information(*engine);
+            print_thread_binding_information(*engine);
+            go(is, banmoves);
+        }
         else if (token == "position")
-            position(pos, is, states), banmoves.clear();
+            position(is), banmoves.clear();
         else if (token == "ucinewgame" || token == "usinewgame" || token == "uccinewgame")
-            Search::clear();
+            engine->search_clear();
         else if (token == "isready")
             sync_cout << "readyok" << sync_endl;
 
-        // Additional custom non-UCI commands, mainly for debugging.
-        // Do not use these commands during a search!
+        // Add custom non-UCI commands, mainly for debugging purposes.
+        // These commands must not be used during a search!
         else if (token == "flip")
-            pos.flip();
+            engine->flip();
         else if (token == "bench")
-            bench(pos, is, states);
+            bench(is);
+        else if (token == BenchmarkCommand)
+            benchmark(is);
         else if (token == "d")
-            sync_cout << pos << sync_endl;
+            sync_cout << engine->visualize() << sync_endl;
         else if (token == "eval")
-            trace_eval(pos);
+            engine->trace_eval();
         else if (token == "compiler")
             sync_cout << compiler_info() << sync_endl;
         else if (token == "export_net")
@@ -606,7 +662,7 @@ void UCI::loop(int argc, char* argv[]) {
             std::string                f;
             if (is >> skipws >> f)
                 filename = f;
-            Eval::NNUE::save_eval(filename);
+            engine->save_network(filename);
         }
         else if (token == "load")
         {
@@ -615,68 +671,131 @@ void UCI::loop(int argc, char* argv[]) {
         }  // continue reading stdin
         else if (token == "check")
             load(is, true);
-        else if (token == "trainer_config")
-            write_trainer_config(is);
         // UCI-Cyclone omits the "position" keyword
         else if (token == "fen" || token == "startpos")
         {
 #ifdef LARGEBOARDS
             if (CurrentProtocol == UCI_GENERAL && Options["UCI_Variant"] == "chess")
             {
+                // Changing the default variant waits for the search to finish
+                engine->stop();
+                engine->wait_for_search_finished();
+
                 CurrentProtocol = UCI_CYCLONE;
                 Options["UCI_Variant"].set_default("xiangqi");
             }
 #endif
             is.seekg(0);
-            position(pos, is, states);
+            position(is);
         }
-        else if (token == "generate_training_data")
-            Tools::generate_training_data(is);
-        else if (token == "generate_training_data_nonpv")
-            Tools::generate_training_data_nonpv(is);
-        else if (token == "generate_puzzles")
-            Tools::generate_puzzles(is);
-        else if (token == "convert")
-            Tools::convert(is);
-        else if (token == "validate_training_data")
-            Tools::validate_training_data(is);
-        else if (token == "convert_bin")
-            Tools::convert_bin(is);
-        else if (token == "convert_plain")
-            Tools::convert_plain(is);
-        else if (token == "convert_epd")
-            Tools::convert_epd(is);
-        else if (token == "convert_bin_from_pgn_extract")
-            Tools::convert_bin_from_pgn_extract(is);
-        else if (token == "transform")
-            Tools::transform(is);
-        else if (token == "gather_statistics")
-            Tools::Stats::gather_statistics(is);
-
-        // Command to call qsearch(),search() directly for testing
-        else if (token == "qsearch")
-            qsearch_cmd(pos);
-        else if (token == "search_mcts")
-            search_mcts_cmd(pos, is);
-        else if (token == "search")
-            search_cmd(pos, is);
-        else if (token == "tasktest")
-        {
-            Threads.execute_with_workers([](auto& th) { std::cout << th.id() << '\n'; });
-        }
+        else if (token == "--help" || token == "help" || token == "--license" || token == "license")
+            sync_cout
+              << "\nFairy-Stockfish is a powerful chess variant engine for playing and analyzing."
+                 "\nIt is released as free software licensed under the GNU GPLv3 License."
+                 "\nFairy-Stockfish is normally used with a graphical user interface (GUI) and implements"
+                 "\nthe Universal Chess Interface (UCI) protocol and related protocols to communicate"
+                 "\nwith a GUI, an API, etc."
+                 "\nFor any further information, visit https://github.com/fairy-stockfish/Fairy-Stockfish#readme"
+                 "\nor read the corresponding README.md and Copying.txt files distributed along with this program.\n"
+              << sync_endl;
+        else if (Tools::process_command(token, is, engine->position()))
+        {}  // Tools: generation and conversion of training data
         else if (!token.empty() && token[0] != '#')
-            sync_cout << "Unknown command: " << cmd << sync_endl;
+            sync_cout << "Unknown command: '" << cmd << "'. Type help for more information."
+                      << sync_endl;
 
-    } while (token != "quit" && argc == 1);  // Command line args are one-shot
+    } while (token != "quit" && argc == 1);  // The command-line arguments are one-shot
 }
 
 
-/// UCI::value() converts a Value to a string suitable for use with the UCI
-/// protocol specification:
+void UCIEngine::init_search_update_listeners() {
+    engine->set_on_iter([this](const auto& i) { on_iter(i); });
+    engine->set_on_update_no_moves([this](const auto& i) { on_update_no_moves(i); });
+    engine->set_on_update_full([this](const auto& i) { on_update_full(i); });
+    engine->set_on_start([]() {});
+    engine->set_on_bestmove([this](const auto& bm, const auto& p) { on_bestmove(bm, p); });
+    engine->set_on_verify_networks({});
+}
+
+UCIEngine::UCIEngine(int argc_, char** argv_) :
+    engine(std::make_unique<Engine>()),
+    argc(argc_),
+    argv(argv_) {
+
+    init_search_update_listeners();
+
+    engine->load_networks();
+    engine->resize_threads();
+    engine->search_clear();  // After threads are up
+}
+
+UCIEngine::~UCIEngine() = default;
+
+void UCIEngine::on_update_no_moves(const Search::InfoShort& info) {
+    sync_cout << "info depth " << info.depth << " score " << UCI::value(info.score) << sync_endl;
+}
+
+void UCIEngine::on_update_full(const Search::InfoFull& info) {
+    std::stringstream ss;
+
+    if (CurrentProtocol == XBOARD)
+    {
+        ss << info.depth << " " << UCI::value(info.score) << " " << info.timeMs / 10 << " "
+           << info.nodes << " " << info.selDepth << " " << info.nps << " " << info.tbHits << "\t";
+
+        // Do not print PVs with virtual drops in bughouse variants
+        if (!engine->position().two_boards())
+            ss << " " << info.pv;
+    }
+    else
+    {
+        ss << "info";
+        ss << " depth " << info.depth               //
+           << " seldepth " << info.selDepth         //
+           << " multipv " << info.multiPV           //
+           << " score " << UCI::value(info.score);  //
+
+        if (!info.bound.empty())
+            ss << " " << info.bound;
+
+        if (!info.wdl.empty())
+            ss << info.wdl;
+
+        ss << " nodes " << info.nodes        //
+           << " nps " << info.nps            //
+           << " hashfull " << info.hashfull  //
+           << " tbhits " << info.tbHits      //
+           << " time " << info.timeMs        //
+           << " pv " << info.pv;             //
+    }
+
+    sync_cout << ss.str() << sync_endl;
+}
+
+void UCIEngine::on_iter(const Search::InfoIteration& info) {
+    std::stringstream ss;
+
+    ss << "info";
+    ss << " depth " << info.depth                     //
+       << " currmove " << info.currmove               //
+       << " currmovenumber " << info.currmovenumber;  //
+
+    sync_cout << ss.str() << sync_endl;
+}
+
+void UCIEngine::on_bestmove(std::string_view bestmove, std::string_view ponder) {
+    sync_cout << "bestmove " << bestmove;
+    if (!ponder.empty())
+        std::cout << " ponder " << ponder;
+    std::cout << sync_endl;
+}
+
+
+/// UCI::value() converts a Value to a string by adhering to the UCI protocol specification:
 ///
 /// cp <x>    The score from the engine's point of view in centipawns.
-/// mate <y>  Mate in y moves, not plies. If the engine is getting mated
-///           use negative values for y.
+/// mate <y>  Mate in 'y' moves (not plies). If the engine is getting mated,
+///           uses negative values for 'y'.
 
 string UCI::value(Value v) {
 
@@ -707,8 +826,8 @@ string UCI::value(Value v) {
 }
 
 
-/// UCI::wdl() report WDL statistics given an evaluation and a game ply, based on
-/// data gathered for fishtest LTC games.
+/// UCI::wdl() reports the win-draw-loss (WDL) statistics given an evaluation
+/// and a game ply based on the data gathered for fishtest LTC games.
 
 string UCI::wdl(Value v, int ply) {
 
@@ -728,12 +847,8 @@ string UCI::wdl(Value v, int ply) {
 std::string UCI::square(const Position& pos, Square s) {
 #ifdef LARGEBOARDS
     if (CurrentProtocol == USI)
-        return rank_of(s) < RANK_10
-               ? std::string{char('1' + pos.max_file() - file_of(s)),
-                             char('a' + pos.max_rank() - rank_of(s))}
-               : std::string{char('0' + (pos.max_file() - file_of(s) + 1) / 10),
-                             char('0' + (pos.max_file() - file_of(s) + 1) % 10),
-                             char('a' + pos.max_rank() - rank_of(s))};
+        return std::to_string(pos.max_file() - file_of(s) + 1)
+             + char('a' + pos.max_rank() - rank_of(s));
     else if (pos.max_rank() == RANK_10 && CurrentProtocol != UCI_GENERAL)
         return std::string{char('a' + file_of(s)), char('0' + rank_of(s))};
     else
@@ -761,14 +876,14 @@ string UCI::dropped_piece(const Position& pos, Move m) {
 
 
 /// UCI::move() converts a Move to a string in coordinate notation (g1f3, a7a8q).
-/// The only special case is castling, where we print in the e1g1 notation in
-/// normal chess mode, and in e1h1 notation in chess960 mode. Internally all
-/// castling moves are always encoded as 'king captures rook'.
+/// The only special case is castling where the e1g1 notation is printed in
+/// standard chess mode and in e1h1 notation it is printed in Chess960 mode.
+/// Internally, all castling moves are always encoded as 'king captures rook'.
 
 string UCI::move(const Position& pos, Move m) {
 
-    Square from = from_sq(m);
-    Square to   = to_sq(m);
+    Square from = m.from_sq();
+    Square to   = m.to_sq();
 
     if (m == MOVE_NONE)
         return CurrentProtocol == USI ? "resign" : "(none)";
@@ -840,7 +955,7 @@ Move UCI::to_move(const Position& pos, string& str) {
             || (is_pass(m) && str == UCI::square(pos, from_sq(m)) + UCI::square(pos, to_sq(m))))
             return m;
 
-    return MOVE_NONE;
+    return Move::none();
 }
 
 std::string UCI::option_name(std::string name) {

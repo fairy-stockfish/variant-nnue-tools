@@ -10,9 +10,10 @@
 #include "tt.h"
 #include "uci.h"
 
-#include "nnue/evaluate_nnue.h"
-
 #include "syzygy/tbprobe.h"
+#include "engine.h"
+#include "tools_common.h"
+#include "tools_search.h"
 
 #include <atomic>
 #include <chrono>
@@ -34,6 +35,12 @@ using namespace std;
 
 namespace Stockfish::Tools
 {
+    static bool is_capture_or_promotion(const Position& pos, Move m)
+    {
+        return type_of(m) == PROMOTION || type_of(m) == EN_PASSANT
+            || (type_of(m) != CASTLING && !pos.empty(to_sq(m)));
+    }
+
     // Class to generate sfen with multiple threads
     struct TrainingDataGeneratorNonPv
     {
@@ -124,21 +131,19 @@ namespace Stockfish::Tools
 
         std::unique_ptr<OpeningBook> opening_book;
 
-        static void set_gensfen_search_limits();
-
         void generate_worker(
-            Thread& th,
+            SearchThread& th,
             std::atomic<uint64_t>& counter,
             uint64_t limit);
 
         bool commit_psv(
-            Thread& th,
+            SearchThread& th,
             PSVector& sfens,
             std::atomic<uint64_t>& counter,
             uint64_t limit);
 
         PSVector do_exploration(
-            Thread& th,
+            SearchThread& th,
             int count);
 
         void report(uint64_t done, uint64_t new_done);
@@ -146,36 +151,14 @@ namespace Stockfish::Tools
         void maybe_report(uint64_t done);
     };
 
-    void TrainingDataGeneratorNonPv::set_gensfen_search_limits()
-    {
-        // About Search::Limits
-        // Be careful because this member variable is global and affects other threads.
-        auto& limits = Search::Limits;
-
-        // Make the search equivalent to the "go infinite" command. (Because it is troublesome if time management is done)
-        limits.infinite = true;
-
-        // Since PV is an obstacle when displayed, erase it.
-        limits.silent = true;
-
-        // If you use this, it will be compared with the accumulated nodes of each thread. Therefore, do not use it.
-        limits.nodes = 0;
-
-        // depth is also processed by the one passed as an argument of Tools::search().
-        limits.depth = 0;
-    }
-
     void TrainingDataGeneratorNonPv::generate(uint64_t limit)
     {
         last_stats_report_time = 0;
 
-        set_gensfen_search_limits();
-
         std::atomic<uint64_t> counter{0};
-        Threads.execute_with_workers([&counter, limit, this](Thread& th) {
+        execute_with_workers([&counter, limit, this](SearchThread& th) {
             generate_worker(th, counter, limit);
         });
-        Threads.wait_for_workers_finished();
 
         sfen_writer.flush();
 
@@ -188,44 +171,47 @@ namespace Stockfish::Tools
     }
 
     PSVector TrainingDataGeneratorNonPv::do_exploration(
-        Thread& th,
+        SearchThread& th,
         int count)
     {
         constexpr int max_depth = 30;
 
         PSVector psv;
 
-        std::vector<StateInfo, AlignedAllocator<StateInfo>> states(
+        std::vector<StateInfo> states(
             max_depth + MAX_PLY /* == search_depth_min + α */);
 
-        th.set_eval_callback([this, &psv](Position& pos) {
+        th.set_eval_callback([this, &psv](const Position& pos) {
             if ((double)prng.rand<uint64_t>() / std::numeric_limits<uint64_t>::max() < params.exploration_save_rate)
             {
                 psv.emplace_back();
-                pos.sfen_pack(psv.back().sfen);
+                psv.back().sfen = sfen_pack(pos);
             }
         });
 
-        auto& pos = th.rootPos;
+        auto& pos = th.root_pos();
         StateInfo si;
+
+        // The position of the thread might not be set up yet or belong to another variant
+        const Variant* variant = variants.find(Options["UCI_Variant"])->second;
 
         for (int i = 0; i < count; ++i)
         {
             if (opening_book != nullptr)
             {
                 auto& fen = opening_book->next_fen();
-                pos.set(pos.variant(), fen, false, &si, &th);
+                pos.set(variant, fen, false, &si, &th.worker());
             }
             else
             {
-                pos.set(pos.variant(), pos.variant()->startFen, false, &si, &th);
+                pos.set(variant, variant->startFen, false, &si, &th.worker());
             }
 
             for(int ply = 0; ply < params.exploration_max_ply; ++ply)
             {
                 auto nodes = prng.rand(params.exploration_max_nodes - params.exploration_min_nodes + 1) + params.exploration_min_nodes;
 
-                auto [search_value, search_pv] = Search::search(pos, max_depth, 1, nodes);
+                auto [search_value, search_pv] = Tools::search(pos, max_depth, 1, nodes);
 
                 if (search_pv.empty())
                 {
@@ -252,7 +238,7 @@ namespace Stockfish::Tools
     }
 
     void TrainingDataGeneratorNonPv::generate_worker(
-        Thread& th,
+        SearchThread& th,
         std::atomic<uint64_t>& counter,
         uint64_t limit)
     {
@@ -271,14 +257,14 @@ namespace Stockfish::Tools
             // It is necessary to set a dependent thread for Position.
             // When parallelizing, Threads (since this is a vector<Thread*>,
             // Do the same for up to Threads[0]...Threads[thread_num-1].
-            auto& pos = th.rootPos;
+            auto& pos = th.root_pos();
 
             auto packed_sfens = do_exploration(th, exploration_batch_size);
             psv.clear();
 
             for (auto& ps : packed_sfens)
             {
-                pos.set_from_packed_sfen(ps.sfen, &si, &th);
+                set_from_packed_sfen(pos, ps.sfen, &si, &th.worker());
                 pos.state()->rule50 = 0;
 
                 if (params.smart_fen_skipping && pos.checkers())
@@ -286,7 +272,7 @@ namespace Stockfish::Tools
                     continue;
                 }
 
-                auto [search_value, search_pv] = Search::search(pos, params.search_depth, 1);
+                auto [search_value, search_pv] = Tools::search(pos, params.search_depth, 1);
 
                 if (search_pv.empty())
                 {
@@ -298,15 +284,15 @@ namespace Stockfish::Tools
                     continue;
                 }
 
-                if (params.smart_fen_skipping && pos.capture_or_promotion(search_pv[0]))
+                if (params.smart_fen_skipping && is_capture_or_promotion(pos, search_pv[0]))
                 {
                     continue;
                 }
 
                 auto& new_ps = psv.emplace_back();
-                pos.sfen_pack(new_ps.sfen);
+                new_ps.sfen = sfen_pack(pos);
                 new_ps.score = search_value;
-                new_ps.move = search_pv[0];
+                new_ps.move = std::uint16_t(search_pv[0].raw());
                 new_ps.gamePly = 1;
                 new_ps.game_result = 0;
                 new_ps.padding = 0;
@@ -322,7 +308,7 @@ namespace Stockfish::Tools
     // Return value: true if the specified number of
     // sfens has already been reached and the process ends.
     bool TrainingDataGeneratorNonPv::commit_psv(
-        Thread& th,
+        SearchThread& th,
         PSVector& sfens,
         std::atomic<uint64_t>& counter,
         uint64_t limit)
@@ -432,12 +418,12 @@ namespace Stockfish::Tools
                 params.smart_fen_skipping = true;
             else if (token == "set_recommended_uci_options")
             {
-                UCI::setoption("Skill Level", "20");
-                UCI::setoption("UCI_Chess960", "false");
-                UCI::setoption("UCI_AnalyseMode", "false");
-                UCI::setoption("UCI_LimitStrength", "false");
-                UCI::setoption("PruneAtShallowDepth", "false");
-                UCI::setoption("EnableTranspositionTable", "true");
+                set_option("Skill Level", "20");
+                set_option("UCI_Chess960", "false");
+                set_option("UCI_AnalyseMode", "false");
+                set_option("UCI_LimitStrength", "false");
+                set_option("PruneAtShallowDepth", "false");
+                set_option("EnableTranspositionTable", "true");
             }
             else
             {
@@ -474,9 +460,7 @@ namespace Stockfish::Tools
             << "  - count                  = " << count << endl;
 
         // Show if the training data generator uses NNUE.
-        Eval::NNUE::verify();
-
-        Threads.main()->ponder = false;
+        mainEngine->verify_networks();
 
         TrainingDataGeneratorNonPv gensfen(params);
         gensfen.generate(count);
