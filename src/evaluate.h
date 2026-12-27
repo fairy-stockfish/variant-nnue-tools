@@ -1,6 +1,6 @@
 /*
   Stockfish, a UCI chess playing engine derived from Glaurung 2.1
-  Copyright (C) 2004-2022 The Stockfish developers (see AUTHORS file)
+  Copyright (C) 2004-2026 The Stockfish developers (see AUTHORS file)
 
   Stockfish is free software: you can redistribute it and/or modify
   it under the terms of the GNU General Public License as published by
@@ -30,11 +30,29 @@ namespace Stockfish {
 
 class Position;
 
+namespace Eval::NNUE {
+class AccumulatorStack;
+class Network;
+struct AccumulatorCaches;
+}
+
+namespace UCI {
+struct OptionsMap;
+}
+using UCI::OptionsMap;
+
 namespace Eval {
 
-std::string trace(Position& pos);
-Value       evaluate(const Position& pos);
-Value       eval_king(const Position& pos);
+std::string trace(Position& pos, const NNUE::Network& network);
+Value       simple_eval(const Position& pos, Color c);
+Value       eval_king(const Position& pos);  // Tools:
+Value       evaluate(const NNUE::Network&     network,
+                     const Position&          pos,
+                     NNUE::AccumulatorStack&  accumulators,
+                     NNUE::AccumulatorCaches& caches,
+                     int                      optimism);
+
+extern bool useNNUE;
 // Whether UCI_Variant is chess, cached to avoid option lookups in the evaluation
 extern bool isChessVariant;
 
@@ -43,31 +61,8 @@ extern bool isChessVariant;
 // name of the macro, as it is used in the Makefile.
 #define EvalFileDefaultName "nn-3475407dc199.nnue"
 
-namespace NNUE {
-enum struct UseNNUEMode {
-    False,
-    True,
-    Pure
-};
-
-extern UseNNUEMode useNNUE;
-extern std::string eval_file_loaded;
-
-std::string trace(Position& pos);
-Value       evaluate(const Position& pos, bool adjusted = false);
-
-void init();
-void verify();
-
-bool load_eval(std::string name, std::istream& stream);
-bool save_eval(std::ostream& stream);
-bool save_eval(const std::optional<std::string>& filename);
-
-}  // namespace NNUE
 
 }  // namespace Eval
-
-extern const Variant* currentNnueVariant;
 
 }  // namespace Stockfish
 

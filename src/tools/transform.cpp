@@ -8,8 +8,9 @@
 #include "position.h"
 #include "evaluate.h"
 #include "search.h"
-
-#include "nnue/evaluate_nnue.h"
+#include "uci.h"
+#include "tools_common.h"
+#include "tools_search.h"
 
 #include <string>
 #include <map>
@@ -116,8 +117,8 @@ namespace Stockfish::Tools
 
     void do_nudged_static(NudgedStaticParams& params)
     {
-        Thread* th = Threads.main();
-        Position& pos = th->rootPos;
+        auto th = main_search_thread();
+        Position& pos = th.root_pos();
         StateInfo si;
 
         auto in = Tools::open_sfen_input_file(params.input_filename);
@@ -149,8 +150,8 @@ namespace Stockfish::Tools
 
             auto& ps = v.value();
 
-            pos.set_from_packed_sfen(ps.sfen, &si, th);
-            auto static_eval = Eval::evaluate(pos);
+            set_from_packed_sfen(pos, ps.sfen, &si, &th.worker());
+            auto static_eval = Tools::evaluate(pos);
             auto deep_eval = ps.score;
             ps.score = nudge(params, static_eval, deep_eval);
 
@@ -271,24 +272,8 @@ namespace Stockfish::Tools
         std::mutex mutex;
         uint64_t num_processed = 0;
 
-        // About Search::Limits
-        // Be careful because this member variable is global and affects other threads.
-        auto& limits = Search::Limits;
-
-        // Make the search equivalent to the "go infinite" command. (Because it is troublesome if time management is done)
-        limits.infinite = true;
-
-        // Since PV is an obstacle when displayed, erase it.
-        limits.silent = true;
-
-        // If you use this, it will be compared with the accumulated nodes of each thread. Therefore, do not use it.
-        limits.nodes = 0;
-
-        // depth is also processed by the one passed as an argument of Tools::search().
-        limits.depth = 0;
-
-        Threads.execute_with_workers([&](auto& th){
-            Position& pos = th.rootPos;
+        execute_with_workers([&](auto& th){
+            Position& pos = th.root_pos();
             StateInfo si;
 
             for(;;)
@@ -297,22 +282,22 @@ namespace Stockfish::Tools
                 if (!fen.has_value())
                     return;
 
-                pos.set(variants.find(Options["UCI_Variant"])->second, *fen, false, &si, &th);
+                pos.set(variants.find(Options["UCI_Variant"])->second, *fen, false, &si, &th.worker());
                 pos.state()->rule50 = 0;
 
 
                 for (int cnt = 0; cnt < params.research_count; ++cnt)
-                    Search::search(pos, params.depth, 1);
+                    Tools::search(pos, params.depth, 1);
 
-                auto [search_value, search_pv] = Search::search(pos, params.depth, 1);
+                auto [search_value, search_pv] = Tools::search(pos, params.depth, 1);
 
                 if (search_pv.empty())
                     continue;
 
                 PackedSfenValue ps;
-                pos.sfen_pack(ps.sfen);
+                ps.sfen = sfen_pack(pos);
                 ps.score = search_value;
-                ps.move = search_pv[0];
+                ps.move = std::uint16_t(search_pv[0].raw());
                 ps.gamePly = 1;
                 ps.game_result = 0;
                 ps.padding = 0;
@@ -330,7 +315,6 @@ namespace Stockfish::Tools
                 }
             }
         });
-        Threads.wait_for_workers_finished();
 
         if (!buffer.empty())
         {
@@ -380,26 +364,10 @@ namespace Stockfish::Tools
             std::numeric_limits<std::uint64_t>::max(),
             sfen_format);
 
-        // About Search::Limits
-        // Be careful because this member variable is global and affects other threads.
-        auto& limits = Search::Limits;
-
-        // Make the search equivalent to the "go infinite" command. (Because it is troublesome if time management is done)
-        limits.infinite = true;
-
-        // Since PV is an obstacle when displayed, erase it.
-        limits.silent = true;
-
-        // If you use this, it will be compared with the accumulated nodes of each thread. Therefore, do not use it.
-        limits.nodes = 0;
-
-        // depth is also processed by the one passed as an argument of Tools::search().
-        limits.depth = 0;
-
         std::atomic<std::uint64_t> num_processed = 0;
 
-        Threads.execute_with_workers([&](auto& th){
-            Position& pos = th.rootPos;
+        execute_with_workers([&](auto& th){
+            Position& pos = th.root_pos();
             StateInfo si;
 
             for (;;)
@@ -410,20 +378,20 @@ namespace Stockfish::Tools
 
                 for(auto& ps : psv)
                 {
-                    pos.set_from_packed_sfen(ps.sfen, &si, &th);
+                    set_from_packed_sfen(pos, ps.sfen, &si, &th.worker());
 
                     for (int cnt = 0; cnt < params.research_count; ++cnt)
-                        Search::search(pos, params.depth, 1);
+                        Tools::search(pos, params.depth, 1);
 
-                    auto [search_value, search_pv] = Search::search(pos, params.depth, 1);
+                    auto [search_value, search_pv] = Tools::search(pos, params.depth, 1);
 
                     if (search_pv.empty())
                         continue;
 
-                    pos.sfen_pack(ps.sfen);
+                    ps.sfen = sfen_pack(pos);
                     ps.score = search_value;
                     if (!params.keep_moves)
-                        ps.move = search_pv[0];
+                        ps.move = std::uint16_t(search_pv[0].raw());
                     ps.padding = 0;
 
                     out.write(th.id(), ps);
@@ -436,7 +404,6 @@ namespace Stockfish::Tools
                 }
             }
         });
-        Threads.wait_for_workers_finished();
 
         std::cout << "Finished.\n";
     }
@@ -505,8 +472,6 @@ namespace Stockfish::Tools
             { "nudged_static", &nudged_static },
             { "rescore", &rescore }
         };
-
-        Eval::NNUE::init();
 
         std::string subcommand;
         is >> subcommand;

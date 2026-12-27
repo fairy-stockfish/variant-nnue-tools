@@ -3,6 +3,7 @@
 #include "packed_sfen.h"
 
 #include "misc.h"
+#include "tools_common.h"
 
 #include <string>
 #include <vector>

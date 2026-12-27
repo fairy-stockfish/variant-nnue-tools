@@ -4,6 +4,11 @@
 #include <vector>
 #include <cstdint>
 
+// Size of the packed positions in bits, set in the Makefile
+#ifndef DATA_SIZE
+#define DATA_SIZE 512
+#endif
+
 namespace Stockfish::Tools {
 
     // packed sfen

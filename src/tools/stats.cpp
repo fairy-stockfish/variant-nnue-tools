@@ -8,8 +8,8 @@
 #include "position.h"
 #include "evaluate.h"
 #include "search.h"
-
-#include "nnue/evaluate_nnue.h"
+#include "tools_common.h"
+#include "tools_search.h"
 
 #include <array>
 #include <string>
@@ -1189,8 +1189,8 @@ namespace Stockfish::Tools::Stats
         std::uint64_t max_count,
         const std::optional<std::string>& output_filename)
     {
-        Thread* th = Threads.main();
-        Position& pos = th->rootPos;
+        auto th = main_search_thread();
+        Position& pos = th.root_pos();
         StateInfo si;
 
         auto in = Tools::open_sfen_input_file(filename);
@@ -1214,9 +1214,9 @@ namespace Stockfish::Tools::Stats
 
             auto& psv = v.value();
 
-            pos.set_from_packed_sfen(psv.sfen, &si, th);
+            set_from_packed_sfen(pos, psv.sfen, &si, &th.worker());
 
-            on_entry(pos, (Move)psv.move, psv);
+            on_entry(pos, Move(psv.move), psv);
 
             num_processed += 1;
             if (num_processed % 1'000'000 == 0)
@@ -1239,8 +1239,6 @@ namespace Stockfish::Tools::Stats
 
     void gather_statistics(std::istringstream& is)
     {
-        Eval::NNUE::init();
-
         auto& registry = get_statistics_gatherers_registry();
 
         StatisticGathererSet statistic_gatherers;
