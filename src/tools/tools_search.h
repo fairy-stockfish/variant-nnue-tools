@@ -118,6 +118,14 @@ std::vector<MctsContinuation> search_mcts_multipv(Position&     pos,
                                                   float         explorationFactor);
 }
 
+// The engine adds a bonus for the remaining checks to the output of the network,
+// so the training target must not contain it
+inline Value without_check_bonus(const Position& pos, Value v) {
+    return pos.check_counting() ? v - 6 * NnueEvalScale / (5 * pos.checks_remaining(pos.side_to_move()))
+                                    + 6 * NnueEvalScale / (5 * pos.checks_remaining(~pos.side_to_move()))
+                                : v;
+}
+
 }  // namespace Stockfish::Tools
 
 #endif

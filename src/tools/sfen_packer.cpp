@@ -235,6 +235,20 @@ namespace Stockfish::Tools {
         // This bit is just ignored by the old parsers.
         stream.write_n_bit(pos.state()->rule50 >> 6, 1);
 
+        // Remaining checks of white and black. Parsers that do not know them can ignore them.
+        if (pos.check_counting())
+            for (Color c : { WHITE, BLACK })
+                stream.write_n_bit(pos.checks_remaining(c), 4);
+
+        // A set bit and one bit per square if there are walls
+        if (pos.state()->wallSquares && stream.get_cursor() + 1 + pos.files() * pos.ranks() <= DATA_SIZE)
+        {
+            stream.write_one_bit(1);
+            for (Rank r = RANK_1; r <= pos.max_rank(); ++r)
+                for (File f = FILE_A; f <= pos.max_file(); ++f)
+                    stream.write_one_bit(bool(pos.state()->wallSquares & make_square(f, r)));
+        }
+
         assert(stream.get_cursor() <= DATA_SIZE);
     }
 
@@ -341,7 +355,7 @@ namespace Stockfish::Tools {
 
                 pos.put_piece(Piece(pc), sq);
 
-                if (stream.get_cursor()> 512)
+                if (stream.get_cursor() > DATA_SIZE)
                     return 1;
             }
         }
@@ -419,6 +433,21 @@ namespace Stockfish::Tools {
         // counter having only 6 bits stored.
         // In older entries this will just be a zero bit.
         pos.st->rule50 |= stream.read_n_bit(1) << 6;
+
+        // Entries without the remaining checks contain zeros here.
+        // At least one check has to remain, like in Position::set().
+        if (pos.check_counting())
+            for (Color c : { WHITE, BLACK })
+                pos.st->checksRemaining[c] = CheckCount(std::max(stream.read_n_bit(4), 1));
+
+        if (stream.get_cursor() + 1 + pos.files() * pos.ranks() <= DATA_SIZE && stream.read_one_bit())
+        {
+            for (Rank r = RANK_1; r <= pos.max_rank(); ++r)
+                for (File f = FILE_A; f <= pos.max_file(); ++f)
+                    if (stream.read_one_bit())
+                        pos.st->wallSquares |= make_square(f, r);
+            pos.byTypeBB[ALL_PIECES] |= pos.st->wallSquares;
+        }
 
         // Convert from fullmove starting from 1 to gamePly starting from 0,
         // handle also common incorrect FEN with fullmove = 0.
