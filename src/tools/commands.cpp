@@ -146,8 +146,6 @@ void write_trainer_config(istringstream& is) {
               << "#define POCKETS " << (v->nnueUsePockets ? "true" : "false") << std::endl
               << "#define KING_SQUARES " << nnue_king_squares(v) << std::endl
               << "#define HAS_KING " << (nnue_king(v) != NO_PIECE_TYPE ? 1 : 0) << std::endl
-              // Same condition as in HalfKAv2Variants::orient()
-              << "#define FLIP_BLACK " << (v->flagRegion[BLACK] & Rank8BB ? 0 : 1) << std::endl
               << "#define DATA_SIZE " << DATA_SIZE << std::endl;
 
     if (out1.is_open())
