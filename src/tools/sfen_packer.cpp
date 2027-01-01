@@ -296,7 +296,7 @@ namespace Stockfish::Tools {
         // const_cast which is not safe in the long run.
         stream.set_data(const_cast<uint8_t*>(reinterpret_cast<const uint8_t*>(&sfen)));
 
-        std::memset(static_cast<void*>(&pos), 0, sizeof(Position));
+        pos = Position();  // Reset all members to zero
         std::memset(static_cast<void*>(si), 0, sizeof(StateInfo));
         pos.st = si;
         pos.var = variants.find(Options["UCI_Variant"])->second;
@@ -429,6 +429,7 @@ namespace Stockfish::Tools {
         pos.chess960 = false;
         pos.thisThread = th;
         pos.set_state();
+        pos.keyHistory.assign(1, pos.st->key);
 
         assert(pos.pos_is_ok());
 
