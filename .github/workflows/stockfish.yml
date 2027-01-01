@@ -341,7 +341,7 @@ jobs:
         run: |
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.arch }} || exit /b 1
           del pyffish.cpp ffishjs.cpp
-          cl /nologo /MP /std:c++17 /EHsc /W3 ${{ matrix.flags }} /DNNUE_EMBEDDING_OFF *.cpp syzygy\*.cpp nnue\*.cpp nnue\features\*.cpp /Fe:stockfish.exe
+          cl /nologo /MP /std:c++17 /EHsc /W3 ${{ matrix.flags }} /DNNUE_EMBEDDING_OFF /I. *.cpp syzygy\*.cpp nnue\*.cpp nnue\features\*.cpp tools\*.cpp /Fe:stockfish.exe
 
       - name: Check the bench
         shell: bash

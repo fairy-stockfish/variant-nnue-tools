@@ -1496,7 +1496,7 @@ $(TEMP_DIR):
 	@mkdir -p $@
 
 # Everything is built again if the configuration changes
-UNIVERSAL_CONFIG = $(subst ',,$(ARCH) $(UOBJ_TGT) largeboards=$(largeboards) nnue=$(nnue) debug=$(debug) \
+UNIVERSAL_CONFIG = $(subst ',,$(ARCH) $(UOBJ_TGT) largeboards=$(largeboards) largedata=$(largedata) nnue=$(nnue) debug=$(debug) \
                      optimize=$(optimize) all=$(all) $(CXX) $(SLICE_DEF) $(ENV_CXXFLAGS) $(EXTRACXXFLAGS) $(EXTRALDFLAGS))
 $(TEMP_DIR)/.config: FORCE | $(TEMP_DIR)
 	@[ "$$(cat $@ 2>/dev/null)" = '$(UNIVERSAL_CONFIG)' ] || echo '$(UNIVERSAL_CONFIG)' > $@

@@ -506,7 +506,7 @@ struct MonteCarloTreeSearch {
     // generate_moves_ordered() generates moves with some reasonable ordering.
     // Using this function, we can assume some reasonable priors.
 
-    int generate_moves_ordered(Position& pos, Depth leafDepth, Move* out) const {
+    std::vector<Move> generate_moves_ordered(Position& pos, Depth leafDepth) const {
         assert(ply >= 1);
 
 
@@ -524,7 +524,7 @@ struct MonteCarloTreeSearch {
                       &worker.lowPlyHistory, &worker.captureHistory, contHist,
                       &worker.sharedHistory, ply);
 
-        int moveCount = 0;
+        std::vector<Move> moves;
         while (true)
         {
             const Move move = mp.next_move();
@@ -533,11 +533,11 @@ struct MonteCarloTreeSearch {
                 break;
 
             if (pos.legal(move))
-                out[moveCount++] = move;
+                moves.push_back(move);
         }
 
 
-        return moveCount;
+        return moves;
     }
 
 
@@ -687,8 +687,8 @@ struct MonteCarloTreeSearch {
         assert(node.leafSearchEval != VALUE_NONE);
 
 
-        Move      moves[MAX_MOVES];
-        const int moveCount = generate_moves_ordered(pos, leafDepth, moves);
+        const std::vector<Move> moves     = generate_moves_ordered(pos, leafDepth);
+        const int               moveCount = int(moves.size());
 
         assert(moveCount > 0);
 
