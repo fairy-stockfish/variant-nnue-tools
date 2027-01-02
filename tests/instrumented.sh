@@ -242,7 +242,32 @@ cat << EOF > data_generation02.exp
  exit \$value
 EOF
 
-for exp in game.exp data_generation01.exp data_generation02.exp
+# rescoring of a mate in a check counting variant
+echo "7k/8/5KQ1/8/8/8/8/8 w - - 3+1 0 1" > rescore.epd
+cat << EOF > rescore.exp
+ set timeout 240
+ spawn $exeprefix ./stockfish
+
+ send "uci\n"
+ expect "uciok"
+
+ send "setoption name Use NNUE value false\n"
+ send "setoption name UCI_Variant value 3check\n"
+ send "isready\n"
+ send "transform rescore input_file rescore.epd output_file training_data/rescore.bin depth 3\n"
+ expect "Finished." {} timeout {exit 1}
+ send "convert_plain targetfile training_data/rescore.bin output_file_name rescore.txt\n"
+ expect "all done" {} timeout {exit 1}
+
+ send "quit\n"
+ expect eof
+
+ # return error code of the spawned program, useful for valgrind
+ lassign [wait] pid spawnid os_error_flag value
+ exit \$value
+EOF
+
+for exp in game.exp data_generation01.exp data_generation02.exp rescore.exp
 do
 
   echo "$prefix expect $exp $postfix"
@@ -252,7 +277,10 @@ do
 
 done
 
-rm -f bench_tmp.epd training_data.txt
+# mate in one
+grep -q "^score 31999$" rescore.txt
+
+rm -f bench_tmp.epd training_data.txt rescore.epd rescore.txt
 rm -rf training_data validation_data
 
 echo "instrumented testing OK"
