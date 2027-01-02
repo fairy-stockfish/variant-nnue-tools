@@ -118,6 +118,17 @@ std::vector<MctsContinuation> search_mcts_multipv(Position&     pos,
                                                   float         explorationFactor);
 }
 
+// The engine adds a bonus for the remaining checks to the output of the network,
+// so the training target must not contain it. Scores of decided games have no such bonus.
+inline Value without_check_bonus(const Position& pos, Value v) {
+    if (!pos.check_counting() || is_decisive(v))
+        return v;
+
+    Color us = pos.side_to_move();
+    return v - 6 * NnueEvalScale / (5 * pos.checks_remaining(us))
+             + 6 * NnueEvalScale / (5 * pos.checks_remaining(~us));
+}
+
 }  // namespace Stockfish::Tools
 
 #endif

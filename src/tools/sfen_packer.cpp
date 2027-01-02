@@ -341,7 +341,7 @@ namespace Stockfish::Tools {
 
                 pos.put_piece(Piece(pc), sq);
 
-                if (stream.get_cursor()> 512)
+                if (stream.get_cursor() > DATA_SIZE)
                     return 1;
             }
         }

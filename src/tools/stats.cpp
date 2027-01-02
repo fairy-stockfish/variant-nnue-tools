@@ -141,6 +141,8 @@ namespace Stockfish::Tools::Stats
 
     struct StatisticOutputEntryNode
     {
+        virtual ~StatisticOutputEntryNode() = default;
+
         [[nodiscard]] const std::vector<std::unique_ptr<StatisticOutputEntryNode>>& get_children() const
         {
             return m_children;
@@ -284,6 +286,8 @@ namespace Stockfish::Tools::Stats
 
     struct StatisticGathererBase
     {
+        virtual ~StatisticGathererBase() = default;
+
         virtual void on_entry(const Position&, const Move&, const PackedSfenValue&) {}
         virtual void reset() = 0;
         [[nodiscard]] virtual const std::string& get_name() const = 0;
@@ -292,6 +296,8 @@ namespace Stockfish::Tools::Stats
 
     struct StatisticGathererFactoryBase
     {
+        virtual ~StatisticGathererFactoryBase() = default;
+
         [[nodiscard]] virtual std::unique_ptr<StatisticGathererBase> create() const = 0;
         [[nodiscard]] virtual const std::string& get_name() const = 0;
     };
@@ -448,11 +454,11 @@ namespace Stockfish::Tools::Stats
             }
 
             std::stringstream ss;
-            for (int i = 0; i < SQUARE_NB; ++i)
+            for (Rank r = RANK_MAX; r >= RANK_1; --r)
             {
-                ss << std::setw(max_digits) << m_squares[i ^ (int)SQ_A8] << ' ';
-                if ((i + 1) % 8 == 0)
-                    ss << '\n';
+                for (File f = FILE_A; f <= FILE_MAX; ++f)
+                    ss << std::setw(max_digits) << m_squares[make_square(f, r)] << ' ';
+                ss << '\n';
             }
 
             return std::make_unique<StatisticOutputEntryValue<std::string>>(name, ss.str(), true);
@@ -514,8 +520,10 @@ namespace Stockfish::Tools::Stats
 
         void on_entry(const Position& pos, const Move&, const PackedSfenValue&) override
         {
-            m_white[pos.square<KING>(WHITE)] += 1;
-            m_black[pos.square<KING>(BLACK)] += 1;
+            if (pos.count<KING>(WHITE) == 1)
+                m_white[pos.square<KING>(WHITE)] += 1;
+            if (pos.count<KING>(BLACK) == 1)
+                m_black[pos.square<KING>(BLACK)] += 1;
         }
 
         void reset() override

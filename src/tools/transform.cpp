@@ -297,7 +297,7 @@ namespace Stockfish::Tools
 
                 PackedSfenValue ps;
                 ps.sfen = sfen_pack(pos);
-                ps.score = search_value;
+                ps.score = without_check_bonus(pos, search_value);
                 ps.move = std::uint16_t(search_pv[0].raw());
                 ps.gamePly = 1;
                 ps.game_result = 0;
