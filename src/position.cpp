@@ -371,7 +371,13 @@ Position& Position::set(const Variant*  v,
         {
             if (token == ']')
                 continue;
-            else if ((idx = piece_to_char().find(token)) != string::npos)
+            // Limit the number of pieces to the range of the hash keys. If captured pieces
+            // go to the hand, all pieces can end up there.
+            else if ((idx = piece_to_char().find(token)) != string::npos
+                     && (captures_to_hand()
+                           ? count<ALL_PIECES>() + count_in_hand(ALL_PIECES)
+                           : count_in_hand(color_of(Piece(idx)), type_of(Piece(idx))))
+                          < SQUARE_NB - 1)
                 add_to_hand(Piece(idx));
         }
 
@@ -517,6 +523,21 @@ Position& Position::set(const Variant*  v,
                                  & (epSquare | (epSquare + pawn_push(sideToMove)))))))
                     st->epSquares |= epSquare;
             }
+
+        // Skip en passant squares without a piece that can be captured. This is either
+        // a piece on one of the squares or the closest piece behind an empty square.
+        if (Bitboard occupied = st->epSquares & pieces())
+        {
+            if (occupied & ~pieces(~sideToMove))
+                st->epSquares = 0;
+        }
+        else
+            for (Bitboard b = st->epSquares; b;)
+            {
+                Square s = pop_lsb(b);
+                if (!(pieces(~sideToMove) & forward_file_bb(~sideToMove, s)))
+                    st->epSquares ^= s;
+            }
     }
 
     // Check counter for nCheck
@@ -616,6 +637,11 @@ void Position::set_castling_right(Color c, Square rfrom) {
     assert(st->castlingKingSquare[c] != SQ_NONE);
     Square         kfrom = st->castlingKingSquare[c];
     CastlingRights cr    = c & (kfrom < rfrom ? KING_SIDE : QUEEN_SIDE);
+
+    // King and rook have to stay on the board
+    if (cr & KING_SIDE ? castling_kingside_file() == FILE_A || castling_kingside_file() > max_file()
+                       : castling_queenside_file() >= max_file())
+        return;
 
     st->castlingRights |= cr;
     castlingRightsMask[kfrom] |= cr;
@@ -1735,7 +1761,9 @@ bool Position::gives_check(Move m) const {
                 & square<KING>(~sideToMove))
                 return true;
         }
-        else if (AttackRiderTypes[movePt] & (HOPPING_RIDERS | ASYMMETRICAL_RIDERS))
+        // The check squares can only be used for riders with symmetric attacks that
+        // are neither blocked nor enabled by the square the piece leaves
+        else if (AttackRiderTypes[movePt] & NON_SLIDING_RIDERS)
         {
             if (attacks_bb(sideToMove, movePt, to, occupied) & square<KING>(~sideToMove))
                 return true;
@@ -1953,11 +1981,7 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck, DirtyPiece& dp
             board[capsq] = NO_PIECE;
         if (captures_to_hand())
         {
-            Piece pieceToHand =
-              !capturedPromoted || drop_loop() ? ~captured
-              : unpromotedCaptured
-                ? ~unpromotedCaptured
-                : make_piece(~color_of(captured), main_promotion_pawn_type(color_of(captured)));
+            Piece pieceToHand = captured_to_hand(captured, capturedPromoted, unpromotedCaptured);
             add_to_hand(pieceToHand);
             if (!free_drops())
             {
@@ -2379,9 +2403,7 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck, DirtyPiece& dp
             board[bsq] = NO_PIECE;
             if (captures_to_hand())
             {
-                Piece pieceToHand = !capturedPromoted || drop_loop() ? ~bpc
-                                  : unpromotedCaptured               ? ~unpromotedCaptured
-                                                       : make_piece(~color_of(bpc), PAWN);
+                Piece pieceToHand = captured_to_hand(bpc, capturedPromoted, unpromotedCaptured);
                 add_to_hand(pieceToHand);
                 if (!free_drops())
                 {
@@ -2532,16 +2554,15 @@ void Position::undo_move(Move m) {
                  ? make_piece(color_of(unpromotedBpc), promoted_piece_type(type_of(unpromotedBpc)))
                  : unpromotedBpc;
             bool isPromoted = (st->promotedBycatch | st->demotedBycatch) & bsq;
+            if (!(st->demotedBycatch & bsq))
+                unpromotedBpc = NO_PIECE;
 
             // Update board and piece lists
             if (bpc)
             {
-                put_piece(bpc, bsq, isPromoted,
-                          st->demotedBycatch & bsq ? unpromotedBpc : NO_PIECE);
+                put_piece(bpc, bsq, isPromoted, unpromotedBpc);
                 if (captures_to_hand())
-                    remove_from_hand(!drop_loop() && (st->promotedBycatch & bsq)
-                                       ? make_piece(~color_of(unpromotedBpc), PAWN)
-                                       : ~unpromotedBpc);
+                    remove_from_hand(captured_to_hand(bpc, isPromoted, unpromotedBpc));
             }
         }
         // Reset piece since it exploded itself
@@ -2610,12 +2631,8 @@ void Position::undo_move(Move m) {
             put_piece(st->capturedPiece, capsq, st->capturedpromoted,
                       st->unpromotedCapturedPiece);  // Restore the captured piece
             if (captures_to_hand())
-                remove_from_hand(
-                  !drop_loop() && st->capturedpromoted
-                    ? (st->unpromotedCapturedPiece
-                         ? ~st->unpromotedCapturedPiece
-                         : make_piece(~color_of(st->capturedPiece), main_promotion_pawn_type(us)))
-                    : ~st->capturedPiece);
+                remove_from_hand(captured_to_hand(st->capturedPiece, st->capturedpromoted,
+                                                  st->unpromotedCapturedPiece));
         }
     }
 
@@ -2745,9 +2762,7 @@ Key Position::key_after(Move m) const {
         if (captures_to_hand())
         {
             Piece removeFromHand =
-              !drop_loop() && is_promoted(to)
-                ? make_piece(~color_of(captured), main_promotion_pawn_type(color_of(captured)))
-                : ~captured;
+              captured_to_hand(captured, is_promoted(to), unpromoted_piece_on(to));
             if (!free_drops())
             {
                 int n = pieceCountInHand[color_of(removeFromHand)][type_of(removeFromHand)];
