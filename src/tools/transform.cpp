@@ -151,7 +151,7 @@ namespace Stockfish::Tools
             auto& ps = v.value();
 
             set_from_packed_sfen(pos, ps.sfen, &si, &th.worker());
-            auto static_eval = without_check_bonus(pos, Tools::evaluate(pos));
+            auto static_eval = Tools::evaluate(pos);
             auto deep_eval = ps.score;
             ps.score = nudge(params, static_eval, deep_eval);
 
@@ -391,7 +391,7 @@ namespace Stockfish::Tools
                         continue;
 
                     ps.sfen = sfen_pack(pos);
-                    ps.score = without_check_bonus(pos, search_value);
+                    ps.score = search_value;
                     if (!params.keep_moves)
                         ps.move = std::uint16_t(search_pv[0].raw());
                     ps.padding = 0;

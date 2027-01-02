@@ -291,7 +291,7 @@ namespace Stockfish::Tools
 
                 auto& new_ps = psv.emplace_back();
                 new_ps.sfen = sfen_pack(pos);
-                new_ps.score = without_check_bonus(pos, search_value);
+                new_ps.score = search_value;
                 new_ps.move = std::uint16_t(search_pv[0].raw());
                 new_ps.gamePly = 1;
                 new_ps.game_result = 0;
