@@ -438,6 +438,9 @@ class TestPyffish(unittest.TestCase):
     def test_set_option(self):
         result = sf.set_option("UCI_Variant", "capablanca")
         self.assertIsNone(result)
+        for value in ("\udc80", type("NoString", (), {"__str__": lambda self: None})()):
+            with self.assertRaises((TypeError, UnicodeEncodeError)):
+                sf.set_option("EvalFile", value)
 
     def test_castling_outside_of_board(self):
         sf.load_variant_config("""[offboard1:chess]
